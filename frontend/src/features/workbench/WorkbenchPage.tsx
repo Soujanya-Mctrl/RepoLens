@@ -3,6 +3,7 @@ import { RequestFlowDiagram, type WorkbenchMode } from "../../components/Request
 import {
   type ApiExchange,
   type ChatStreamEvent,
+  type ToolArchitecture,
   apiOrigin,
   executeChat,
   executeChatStream,
@@ -124,6 +125,7 @@ interface ReadableExplanation {
   body: string;
   hint?: string;
   githubUrl?: string;
+  plan?: string;
   toolCalls?: ToolCallTrace[];
   citations?: string[];
 }
@@ -196,10 +198,12 @@ function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
     const data = exchange.body as {
       answer?: unknown;
       commit_sha?: unknown;
+      plan?: unknown;
       tool_calls?: unknown;
       citations?: unknown;
     };
     if (typeof data.answer === "string") {
+      const plan = typeof data.plan === "string" && data.plan.trim() ? data.plan.trim() : undefined;
       const toolCalls = Array.isArray(data.tool_calls)
         ? (data.tool_calls as ToolCallTrace[])
         : [];
@@ -214,6 +218,7 @@ function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
         headline: "Agent answer",
         body: data.answer,
         hint: shaHint,
+        plan,
         toolCalls,
         citations,
       };
@@ -291,17 +296,20 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [repoSlug, setRepoSlug] = useState<string>("pallets/click");
   const [filePath, setFilePath] = useState<string>("README.md");
   const [commitSha, setCommitSha] = useState<string>("");
+  const [architecture, setArchitecture] = useState<ToolArchitecture>("single_agent");
   const [maxTurns, setMaxTurns] = useState<number>(6);
   const [temperature, setTemperature] = useState<number>(0.2);
   const [maxFileLines, setMaxFileLines] = useState<number>(200);
   const [customInstructions, setCustomInstructions] = useState<string>("");
   const [streamLive, setStreamLive] = useState<boolean>(true);
   const [liveAnswer, setLiveAnswer] = useState<string>("");
+  const [livePlan, setLivePlan] = useState<string>("");
   const [liveTools, setLiveTools] = useState<
     Array<{ index: number; name: string; arguments: string; output_preview?: string; output?: string }>
   >([]);
   const [liveCitations, setLiveCitations] = useState<string[]>([]);
   const [liveCommitSha, setLiveCommitSha] = useState<string>("");
+  const [liveAgent, setLiveAgent] = useState<string>("");
   const [isSending, setIsSending] = useState(false);
   const [latest, setLatest] = useState<ApiExchange | null>(null);
   const [history, setHistory] = useState<ApiExchange[]>([]);
@@ -328,6 +336,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   }
 
   function resetKnobs() {
+    setArchitecture("single_agent");
     setMaxTurns(6);
     setTemperature(0.2);
     setMaxFileLines(200);
@@ -342,9 +351,11 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
 
     setIsSending(true);
     setLiveAnswer("");
+    setLivePlan("");
     setLiveTools([]);
     setLiveCitations([]);
     setLiveCommitSha("");
+    setLiveAgent("");
 
     let result: ApiExchange;
     if (mode === "health") {
@@ -372,8 +383,11 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
       );
     } else if (streamLive) {
       const handleStreamEvent = (ev: ChatStreamEvent) => {
-        if (ev.event === "status" && ev.data.commit_sha) {
-          setLiveCommitSha(ev.data.commit_sha);
+        if (ev.event === "status") {
+          if (ev.data.commit_sha) setLiveCommitSha(ev.data.commit_sha);
+          if (ev.data.agent) setLiveAgent(ev.data.agent);
+        } else if (ev.event === "plan") {
+          setLivePlan(ev.data.plan);
         } else if (ev.event === "tool_call") {
           setLiveTools((prev) => [
             ...prev,
@@ -404,6 +418,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
         {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
+          architecture: mode === "repo-chat" ? architecture : undefined,
           max_turns: maxTurns,
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
@@ -418,6 +433,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
         {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
+          architecture: mode === "repo-chat" ? architecture : undefined,
           max_turns: maxTurns,
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
@@ -460,6 +476,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
       if (mode === "repo-chat") {
         bodyObj.repo = repoSlug.trim();
         if (commitSha.trim()) bodyObj.commit = commitSha.trim();
+        bodyObj.architecture = architecture;
         bodyObj.max_file_lines = maxFileLines;
       }
       if (customInstructions.trim()) {
@@ -488,6 +505,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   if (mode === "repo-chat") {
     previewPayload.repo = repoSlug.trim();
     if (commitSha.trim()) previewPayload.commit = commitSha.trim();
+    previewPayload.architecture = architecture;
     previewPayload.max_file_lines = maxFileLines;
   }
   if (customInstructions.trim()) {
@@ -716,6 +734,32 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
 
                   {mode === "repo-chat" && (
                     <>
+                      <label className="knob-item knob-full">
+                        <span>
+                          Tool-calling architecture <strong>{architecture}</strong>
+                        </span>
+                        <select
+                          className="knob-select"
+                          value={architecture}
+                          onChange={(e) =>
+                            setArchitecture(e.target.value as ToolArchitecture)
+                          }
+                        >
+                          <option value="single_agent">
+                            Single Agent (1 loop, 3 tools)
+                          </option>
+                          <option value="plan_execute">
+                            Plan -&gt; Execute (2-stage pipeline)
+                          </option>
+                          <option value="agents_as_tools">
+                            Coordinator + Sub-Agents (as_tool)
+                          </option>
+                          <option value="handoffs">
+                            Router + Specialist Handoffs
+                          </option>
+                        </select>
+                      </label>
+
                       <label className="knob-item">
                         <span>
                           Max turns <strong>{maxTurns}</strong>
@@ -823,6 +867,8 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
 
           <RequestFlowDiagram
             mode={mode}
+            architecture={architecture}
+            activeAgent={liveAgent}
             isSending={isSending}
             latest={latest}
             onOpenArchitecture={() => onNavigate("/architecture")}
@@ -864,6 +910,13 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                     ? `Streaming live from ${apiOrigin}/api/chat/stream${liveCommitSha ? ` · commit ${liveCommitSha.slice(0, 10)}` : ""}...`
                     : `Dispatching request to ${apiOrigin}. The first Qwen3 response may take a few seconds while Ollama loads the model.`}
                 </p>
+
+                {streamLive && livePlan && (
+                  <div className="trace-panel">
+                    <h3>Investigation plan (Stage 1: Planner)</h3>
+                    <p className="answer-body">{livePlan}</p>
+                  </div>
+                )}
 
                 {streamLive && liveTools.length > 0 && (
                   <div className="trace-panel">
@@ -965,6 +1018,13 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                         </a>
                       )}
                     </div>
+
+                    {readable.plan && (
+                      <div className="trace-panel">
+                        <h3>Investigation plan (Stage 1: Planner)</h3>
+                        <p className="answer-body">{readable.plan}</p>
+                      </div>
+                    )}
 
                     {readable.toolCalls && readable.toolCalls.length > 0 && (
                       <div className="trace-panel">

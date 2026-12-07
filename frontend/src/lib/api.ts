@@ -32,9 +32,16 @@ export async function fetchHealth(signal?: AbortSignal): Promise<boolean> {
   );
 }
 
+export type ToolArchitecture =
+  | "single_agent"
+  | "plan_execute"
+  | "agents_as_tools"
+  | "handoffs";
+
 export interface ChatOptions {
   repo?: string;
   commit?: string;
+  architecture?: ToolArchitecture;
   max_turns?: number;
   temperature?: number;
   max_file_lines?: number;
@@ -56,6 +63,7 @@ export async function executeChat(
   const payload: Record<string, unknown> = { message };
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.architecture) payload.architecture = options.architecture;
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
@@ -232,7 +240,17 @@ export async function executeRepoRequest(
 }
 
 export type ChatStreamEvent =
-  | { event: "status"; data: { stage?: string; commit_sha?: string; max_turns?: number } }
+  | {
+      event: "status";
+      data: {
+        stage?: string;
+        agent?: string;
+        commit_sha?: string;
+        max_turns?: number;
+        architecture?: ToolArchitecture;
+      };
+    }
+  | { event: "plan"; data: { plan: string } }
   | { event: "tool_call"; data: { index: number; name: string; arguments: string } }
   | { event: "tool_output"; data: { index: number; output_preview: string; output?: string; citations?: string[] } }
   | { event: "text_delta"; data: { delta: string } }
@@ -241,6 +259,8 @@ export type ChatStreamEvent =
       data: {
         answer: string;
         commit_sha?: string | null;
+        architecture?: ToolArchitecture;
+        plan?: string | null;
         tool_calls?: Array<{ name: string; arguments: string; output_preview: string; output?: string }>;
         citations?: string[];
       };
@@ -263,6 +283,7 @@ export async function executeChatStream(
   const payload: Record<string, unknown> = { message };
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.architecture) payload.architecture = options.architecture;
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;

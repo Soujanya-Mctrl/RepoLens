@@ -15,6 +15,7 @@ from app.agents.repo_agent import (
     _search_repo_file_impl,
     ask_repo_agent,
     create_repo_agent,
+    create_repo_agents_by_architecture,
 )
 
 
@@ -229,3 +230,40 @@ async def test_search_repo_file_falls_back_from_qualified_decorator_name():
         )
         assert "showing matches for 'command'" in out
         assert "1: def command(name=None):" in out
+
+
+@pytest.mark.anyio
+async def test_create_repo_agents_by_architecture_builds_all_styles(monkeypatch):
+    openai_client = repo_agent.AsyncOpenAI(api_key="test", base_url="http://localhost:11434/v1")
+    agents_map = create_repo_agents_by_architecture(openai_client, "qwen3:4b-instruct")
+
+    assert set(agents_map.keys()) == {
+        "single_agent",
+        "planner",
+        "executor",
+        "agents_as_tools",
+        "handoffs",
+    }
+    assert [t.name for t in agents_map["agents_as_tools"].tools] == [
+        "navigate_repo",
+        "read_code",
+    ]
+    assert len(agents_map["handoffs"].handoffs) == 2
+
+    async def fake_run(agent, message, **_kwargs):
+        if agent.name == "RepoLens-Planner":
+            return SimpleNamespace(new_items=[], final_output="1. Read README.md")
+        assert "Investigation plan:" in message
+        return SimpleNamespace(new_items=[], final_output="Grounded answer.")
+
+    monkeypatch.setattr(repo_agent.Runner, "run", fake_run)
+    async with httpx.AsyncClient() as gh_client:
+        ctx = RepoContext(github_client=gh_client, owner="octo", repo="demo", commit_sha="abc")
+        res = await ask_repo_agent(
+            agents_map["executor"],
+            "Explain demo",
+            ctx,
+            planner_agent=agents_map["planner"],
+        )
+        assert res.answer == "Grounded answer."
+        assert res.plan == "1. Read README.md"

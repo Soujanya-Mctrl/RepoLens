@@ -139,6 +139,47 @@ const diagrams: DiagramSpec[] = [
       },
     ],
   },
+  {
+    id: "tool-architectures",
+    title: "Tool-calling architectures",
+    subtitle: "4 selectable orchestration patterns in backend/app/agents/repo_agent.py",
+    summary:
+      "Compare single-agent loops, two-stage plan-execute pipelines, coordinator + sub-agents (as_tool), and router handoffs on the exact same repo question.",
+    nodes: [
+      {
+        id: "arch-single",
+        label: "single_agent",
+        location: "create_repo_agents_by_architecture()['single_agent']",
+        role: "One Agent holds list_repo_files, search_repo_file, and read_repo_file in a single loop.",
+        failureMode:
+          "Lowest latency on simple lookups, but small 4B models can lose focus on multi-file tasks.",
+      },
+      {
+        id: "arch-plan",
+        label: "plan_execute",
+        location: "RepoLens-Planner -> RepoLens-Executor",
+        role: "Stage 1 lists files and writes a short investigation plan; Stage 2 searches, reads, and cites.",
+        failureMode:
+          "Adds an extra planning turn, but prevents guessing paths before checking the tree.",
+      },
+      {
+        id: "arch-tools",
+        label: "agents_as_tools",
+        location: "Coordinator + navigate_repo / read_code (as_tool)",
+        role: "Coordinator delegates to RepoNavigator (list + search) and CodeReader (read) sub-agents.",
+        failureMode:
+          "Smaller toolsets per sub-agent boost tool accuracy on 4B models, at the cost of nested LLM calls.",
+      },
+      {
+        id: "arch-handoffs",
+        label: "handoffs",
+        location: "RepoLens-Router -> Overview / Symbol Specialist",
+        role: "Triage router transfers control to either RepoOverviewSpecialist or SymbolLookupSpecialist.",
+        failureMode:
+          "Tailors instructions per task type, though an extra routing step can fail if the router answers directly.",
+      },
+    ],
+  },
 ];
 
 export function ArchitecturePage() {
@@ -599,6 +640,68 @@ export function ArchitecturePage() {
                           className="svg-sub"
                         >
                           {box.sub}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
+
+              {diagram.id === "tool-architectures" && (
+                <svg
+                  viewBox="0 0 760 250"
+                  role="img"
+                  aria-label="Four selectable tool-calling architectures: single_agent, plan_execute, agents_as_tools, handoffs"
+                >
+                  {[
+                    {
+                      id: "arch-single",
+                      y: 14,
+                      title: "1. single_agent",
+                      flow: "Agent -> [list, search, read]",
+                    },
+                    {
+                      id: "arch-plan",
+                      y: 72,
+                      title: "2. plan_execute",
+                      flow: "Planner (list) -> Executor (search, read)",
+                    },
+                    {
+                      id: "arch-tools",
+                      y: 130,
+                      title: "3. agents_as_tools",
+                      flow: "Coordinator -> Navigator / Reader (as_tool)",
+                    },
+                    {
+                      id: "arch-handoffs",
+                      y: 188,
+                      title: "4. handoffs",
+                      flow: "Router -> Overview or Symbol Specialist",
+                    },
+                  ].map((row) => {
+                    const selected = activeNode.id === row.id;
+                    return (
+                      <g
+                        key={row.id}
+                        className="svg-node"
+                        data-selected={selected}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`Inspect ${row.title}`}
+                        onClick={() => setSelectedNodeId(row.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedNodeId(row.id);
+                          }
+                        }}
+                      >
+                        <rect x="20" y={row.y} width="720" height="46" rx="2" />
+                        <text x="40" y={row.y + 28} className="svg-title">
+                          {row.title}
+                        </text>
+                        <text x="270" y={row.y + 28} className="svg-sub">
+                          {row.flow}
                         </text>
                       </g>
                     );

@@ -165,6 +165,14 @@ def test_chat_with_repo_returns_tool_calls_and_citations(client, monkeypatch):
     assert body["citations"] == ["https://github.com/pallets/click/blob/pin123/pyproject.toml"]
 
 
+def test_chat_with_invalid_architecture_returns_422(client):
+    response = client.post(
+        "/api/chat",
+        json={"message": "Explain", "repo": "pallets/click", "architecture": "unknown_arch"},
+    )
+    assert response.status_code == 422
+
+
 def test_chat_with_invalid_repo_returns_422(client):
     response = client.post(
         "/api/chat",

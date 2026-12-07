@@ -12,11 +12,12 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.agents.repo_agent import (
     RepoContext,
+    ToolArchitecture,
     ToolCallTrace,
     ask_agent,
     ask_repo_agent,
     create_agent,
-    create_repo_agent,
+    create_repo_agents_by_architecture,
     stream_agent_events,
 )
 from app.config import Settings
@@ -64,7 +65,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ) as github_client,
     ):
         app.state.repo_agent = create_agent(client, settings.llm_model)
-        app.state.repo_tools_agent = create_repo_agent(client, settings.llm_model)
+        app.state.repo_agents = create_repo_agents_by_architecture(client, settings.llm_model)
+        app.state.repo_tools_agent = app.state.repo_agents["single_agent"]
         app.state.github_client = github_client
         yield
 
@@ -82,6 +84,8 @@ class ChatRequest(BaseModel):
     message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
     repo: Annotated[str | None, StringConstraints(max_length=200)] = None
     commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    architecture: ToolArchitecture = "single_agent"
+    approved_plan: Annotated[str | None, StringConstraints(max_length=4000)] = None
     max_turns: Annotated[int, Field(ge=1, le=12)] = 6
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
     max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
@@ -91,6 +95,9 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     commit_sha: str | None = None
+    architecture: ToolArchitecture | None = None
+    plan: str | None = None
+    awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
 
@@ -129,14 +136,36 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             max_file_lines=payload.max_file_lines,
         )
         try:
-            result = await ask_repo_agent(
-                request.app.state.repo_tools_agent,
-                message,
-                context,
-                max_turns=payload.max_turns,
-                temperature=payload.temperature,
-                instructions=payload.instructions,
+            is_two_stage = payload.architecture in ("plan_execute", "hitl")
+            selected_agent = (
+                request.app.state.repo_agents["executor"]
+                if is_two_stage
+                else request.app.state.repo_agents[payload.architecture]
             )
+            if is_two_stage:
+                result = await ask_repo_agent(
+                    selected_agent,
+                    message,
+                    context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    instructions=payload.instructions,
+                    planner_agent=request.app.state.repo_agents["planner"],
+                    pause_after_plan=(
+                        payload.architecture == "hitl"
+                        and not (payload.approved_plan and payload.approved_plan.strip())
+                    ),
+                    approved_plan=payload.approved_plan,
+                )
+            else:
+                result = await ask_repo_agent(
+                    selected_agent,
+                    message,
+                    context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    instructions=payload.instructions,
+                )
         except (APIConnectionError, APIStatusError) as error:
             raise HTTPException(
                 status_code=503,
@@ -152,6 +181,9 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         return ChatResponse(
             answer=result.answer.strip(),
             commit_sha=result.commit_sha,
+            architecture=payload.architecture,
+            plan=result.plan,
+            awaiting_approval=result.awaiting_approval,
             tool_calls=result.tool_calls,
             citations=result.citations,
         )
@@ -213,7 +245,24 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
             max_file_bytes=request.app.state.settings.github_max_file_bytes,
             max_file_lines=payload.max_file_lines,
         )
-        active_agent = request.app.state.repo_tools_agent
+        is_two_stage = payload.architecture in ("plan_execute", "hitl")
+        active_agent = (
+            request.app.state.repo_agents["executor"]
+            if is_two_stage
+            else request.app.state.repo_agents[payload.architecture]
+        )
+        planner_agent = (
+            request.app.state.repo_agents["planner"]
+            if is_two_stage
+            else None
+        )
+        pause_after_plan = (
+            payload.architecture == "hitl"
+            and not (payload.approved_plan and payload.approved_plan.strip())
+        )
+    else:
+        planner_agent = None
+        pause_after_plan = False
 
     async def event_generator() -> AsyncIterator[str]:
         async for event_name, event_data in stream_agent_events(
@@ -223,6 +272,10 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
             max_turns=payload.max_turns,
             temperature=payload.temperature,
             instructions=payload.instructions,
+            planner_agent=planner_agent,
+            architecture=payload.architecture,
+            pause_after_plan=pause_after_plan,
+            approved_plan=payload.approved_plan,
         ):
             yield _format_sse(event_name, event_data)
 

@@ -1127,3 +1127,22 @@ a {
   color: var(--signal);
   font-size: 0.7rem;
 }
+
+.knob-full {
+  grid-column: 1 / -1;
+}
+
+.knob-select {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  color: #eff0e9;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  font: inherit;
+  font-size: 0.825rem;
+}
+
+.knob-select:focus {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}

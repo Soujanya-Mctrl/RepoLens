@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Literal
 
 import httpx
 from agents import (
     Agent,
+    AgentUpdatedStreamEvent,
     ModelSettings,
     OpenAIChatCompletionsModel,
     RawResponsesStreamEvent,
@@ -19,6 +21,14 @@ from agents import (
 from agents.exceptions import MaxTurnsExceeded
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
+
+ToolArchitecture = Literal[
+    "single_agent",
+    "plan_execute",
+    "agents_as_tools",
+    "handoffs",
+    "hitl",
+]
 
 from app.services.github import (
     GitHubError,
@@ -48,6 +58,8 @@ class ToolCallTrace(BaseModel):
 class AgentRunResult(BaseModel):
     answer: str
     commit_sha: str | None = None
+    plan: str | None = None
+    awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
 
@@ -304,6 +316,118 @@ def create_repo_agent(client: AsyncOpenAI, model: str) -> Agent[RepoContext]:
     )
 
 
+def create_repo_agents_by_architecture(
+    client: AsyncOpenAI,
+    model: str,
+) -> dict[str, Agent[RepoContext]]:
+    """Build agents for each supported tool-calling architecture."""
+    set_tracing_disabled(True)
+    llm = OpenAIChatCompletionsModel(model=model, openai_client=client)
+
+    single = Agent[RepoContext](
+        name="RepoLens-Tools",
+        instructions=DEFAULT_REPO_INSTRUCTIONS,
+        model=llm,
+        tools=[list_repo_files, search_repo_file, read_repo_file],
+    )
+
+    planner = Agent[RepoContext](
+        name="RepoLens-Planner",
+        instructions=(
+            "You are a repository investigation planner. "
+            "Use list_repo_files to inspect the repository structure, then output a concise "
+            "2-4 bullet plan naming the exact file paths and search queries needed to answer the question. "
+            "Do not guess file contents."
+        ),
+        model=llm,
+        tools=[list_repo_files],
+    )
+
+    executor = Agent[RepoContext](
+        name="RepoLens-Executor",
+        instructions=(
+            "You are a repository code reader and synthesizer. "
+            "Follow the provided investigation plan using search_repo_file and read_repo_file, "
+            "only state facts observed in the files, and cite exact GitHub source links (https://github.com/...)."
+        ),
+        model=llm,
+        tools=[search_repo_file, read_repo_file],
+    )
+
+    navigator = Agent[RepoContext](
+        name="RepoNavigator",
+        instructions=(
+            "Find relevant file paths and line numbers using list_repo_files and search_repo_file. "
+            "Return only the matching paths, line numbers, and source URLs."
+        ),
+        model=llm,
+        tools=[list_repo_files, search_repo_file],
+    )
+
+    reader = Agent[RepoContext](
+        name="CodeReader",
+        instructions=(
+            "Read the requested repository files with read_repo_file and summarize the exact code "
+            "along with its GitHub source URL."
+        ),
+        model=llm,
+        tools=[read_repo_file],
+    )
+
+    coordinator = Agent[RepoContext](
+        name="RepoLens-Coordinator",
+        instructions=(
+            "You are RepoLens Coordinator. Delegate file discovery to navigate_repo and file reading to read_code. "
+            "Only state facts returned by those tools and cite exact GitHub source links (https://github.com/...)."
+        ),
+        model=llm,
+        tools=[
+            navigator.as_tool(
+                tool_name="navigate_repo",
+                tool_description="List repository files or search for symbols inside a file to locate exact paths and lines.",
+            ),
+            reader.as_tool(
+                tool_name="read_code",
+                tool_description="Read lines from a specific repository file at the pinned commit and get its citation link.",
+            ),
+        ],
+    )
+
+    overview_specialist = Agent[RepoContext](
+        name="RepoOverviewSpecialist",
+        handoff_description="Handles questions about project overview, README, configuration, dependencies, or structure.",
+        instructions=DEFAULT_REPO_INSTRUCTIONS,
+        model=llm,
+        tools=[list_repo_files, read_repo_file],
+    )
+
+    symbol_specialist = Agent[RepoContext](
+        name="SymbolLookupSpecialist",
+        handoff_description="Handles questions about where a function, class, decorator, or test is defined and how it works.",
+        instructions=DEFAULT_REPO_INSTRUCTIONS,
+        model=llm,
+        tools=[list_repo_files, search_repo_file, read_repo_file],
+    )
+
+    router = Agent[RepoContext](
+        name="RepoLens-Router",
+        instructions=(
+            "Route the user's repository question to either RepoOverviewSpecialist or SymbolLookupSpecialist. "
+            "Always hand off immediately instead of answering yourself."
+        ),
+        model=llm,
+        handoffs=[overview_specialist, symbol_specialist],
+    )
+
+    return {
+        "single_agent": single,
+        "planner": planner,
+        "executor": executor,
+        "agents_as_tools": coordinator,
+        "handoffs": router,
+    }
+
+
 def _extract_tool_calls(items: list[object]) -> list[ToolCallTrace]:
     calls_by_id: dict[str, ToolCallTrace] = {}
     ordered_calls: list[ToolCallTrace] = []
@@ -365,19 +489,62 @@ async def ask_repo_agent(
     max_turns: int = 6,
     temperature: float = 0.2,
     instructions: str | None = None,
+    planner_agent: Agent[RepoContext] | None = None,
+    pause_after_plan: bool = False,
+    approved_plan: str | None = None,
 ) -> AgentRunResult:
-    active_agent = (
-        agent.clone(instructions=instructions.strip())
-        if instructions and instructions.strip()
-        else agent
-    )
     run_config = RunConfig(model_settings=ModelSettings(temperature=temperature))
+    collected_calls: list[ToolCallTrace] = []
+    prompt_for_agent = message
+    plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
+
     try:
+        if plan_output is not None:
+            prompt_for_agent = (
+                f"User question: {message}\n\n"
+                f"Human-approved investigation plan:\n{plan_output}"
+            )
+        elif planner_agent is not None:
+            plan_turns = max(2, min(3, max_turns))
+            plan_result = await Runner.run(
+                planner_agent,
+                message,
+                context=context,
+                max_turns=plan_turns,
+                run_config=run_config,
+            )
+            collected_calls.extend(_extract_tool_calls(list(plan_result.new_items)))
+            plan_text = (
+                plan_result.final_output
+                if isinstance(plan_result.final_output, str)
+                else str(plan_result.final_output)
+            )
+            plan_output = plan_text.strip()
+            if pause_after_plan:
+                return AgentRunResult(
+                    answer="Awaiting human approval of the investigation plan.",
+                    commit_sha=context.commit_sha,
+                    plan=plan_output,
+                    awaiting_approval=True,
+                    tool_calls=collected_calls,
+                    citations=list(context.citations),
+                )
+            prompt_for_agent = (
+                f"User question: {message}\n\n"
+                f"Investigation plan:\n{plan_output}"
+            )
+
+        active_agent = (
+            agent.clone(instructions=instructions.strip())
+            if instructions and instructions.strip()
+            else agent
+        )
+        exec_turns = max(2, max_turns - (1 if planner_agent is not None else 0))
         result = await Runner.run(
             active_agent,
-            message,
+            prompt_for_agent,
             context=context,
-            max_turns=max_turns,
+            max_turns=exec_turns,
             run_config=run_config,
         )
     except MaxTurnsExceeded:
@@ -387,16 +554,18 @@ async def ask_repo_agent(
                 "Increase the Max turns knob or narrow your question."
             ),
             commit_sha=context.commit_sha,
-            tool_calls=[],
+            plan=plan_output,
+            tool_calls=collected_calls,
             citations=list(context.citations),
         )
 
-    tool_calls = _extract_tool_calls(list(result.new_items))
+    collected_calls.extend(_extract_tool_calls(list(result.new_items)))
     answer = result.final_output if isinstance(result.final_output, str) else str(result.final_output)
     return AgentRunResult(
         answer=answer,
         commit_sha=context.commit_sha,
-        tool_calls=tool_calls,
+        plan=plan_output,
+        tool_calls=collected_calls,
         citations=list(context.citations),
     )
 
@@ -409,8 +578,12 @@ async def stream_agent_events(
     max_turns: int = 6,
     temperature: float = 0.2,
     instructions: str | None = None,
+    planner_agent: Agent[RepoContext] | None = None,
+    architecture: ToolArchitecture = "single_agent",
+    pause_after_plan: bool = False,
+    approved_plan: str | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, object]]]:
-    """Stream tool calls, tool outputs, and text deltas from Runner.run_streamed()."""
+    """Stream tool calls, tool outputs, handoffs, and text deltas from Runner.run_streamed()."""
     active_agent = (
         agent.clone(instructions=instructions.strip())
         if instructions and instructions.strip()
@@ -418,38 +591,115 @@ async def stream_agent_events(
     )
     run_config = RunConfig(model_settings=ModelSettings(temperature=temperature))
 
-    if context is not None:
-        yield (
-            "status",
-            {
-                "stage": "running_agent",
-                "commit_sha": context.commit_sha,
-                "max_turns": max_turns,
-            },
-        )
-        result = Runner.run_streamed(
-            active_agent,
-            message,
-            context=context,
-            max_turns=max_turns,
-            run_config=run_config,
-        )
-    else:
-        yield ("status", {"stage": "running_agent", "max_turns": 1})
-        result = Runner.run_streamed(
-            active_agent,
-            message,
-            max_turns=1,
-            run_config=run_config,
-        )
-
     tool_calls: list[ToolCallTrace] = []
     calls_by_id: dict[str, int] = {}
     answer_chunks: list[str] = []
+    prompt_for_agent = message
+    plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
 
     try:
+        if context is not None and plan_output is not None:
+            yield ("plan", {"plan": plan_output})
+            prompt_for_agent = f"User question: {message}\n\nHuman-approved investigation plan:\n{plan_output}"
+        elif context is not None and planner_agent is not None:
+            yield (
+                "status",
+                {
+                    "stage": "planning",
+                    "agent": planner_agent.name,
+                    "commit_sha": context.commit_sha,
+                    "max_turns": max_turns,
+                    "architecture": architecture,
+                },
+            )
+            plan_result = Runner.run_streamed(
+                planner_agent,
+                message,
+                context=context,
+                max_turns=max(2, min(3, max_turns)),
+                run_config=run_config,
+            )
+            async for event in plan_result.stream_events():
+                if isinstance(event, RunItemStreamEvent):
+                    if event.name == "tool_called" and isinstance(event.item, ToolCallItem):
+                        raw = event.item.raw_item
+                        name = getattr(raw, "name", None) or "list_repo_files"
+                        arguments = getattr(raw, "arguments", "") or ""
+                        call_id = getattr(raw, "call_id", None) or getattr(raw, "id", None) or str(len(tool_calls))
+                        trace = ToolCallTrace(name=str(name), arguments=str(arguments), output_preview="")
+                        idx = len(tool_calls)
+                        tool_calls.append(trace)
+                        calls_by_id[str(call_id)] = idx
+                        yield ("tool_call", {"index": idx + 1, "name": trace.name, "arguments": trace.arguments})
+                    elif event.name == "tool_output" and isinstance(event.item, ToolCallOutputItem):
+                        raw = event.item.raw_item
+                        call_id = raw.get("call_id") if isinstance(raw, dict) else getattr(raw, "call_id", None)
+                        output_text = str(event.item.output)
+                        preview = output_text[:220] + ("..." if len(output_text) > 220 else "")
+                        idx = calls_by_id[str(call_id)] if call_id is not None and str(call_id) in calls_by_id else len(tool_calls) - 1
+                        if 0 <= idx < len(tool_calls):
+                            tool_calls[idx].output_preview = preview
+                            tool_calls[idx].output = output_text
+                        yield ("tool_output", {"index": idx + 1 if idx >= 0 else 1, "output_preview": preview, "output": output_text, "citations": list(context.citations)})
+
+            plan_text = plan_result.final_output if isinstance(plan_result.final_output, str) else str(plan_result.final_output)
+            plan_output = plan_text.strip()
+            yield ("plan", {"plan": plan_output})
+            if pause_after_plan:
+                yield (
+                    "done",
+                    {
+                        "answer": "Awaiting human approval of the investigation plan.",
+                        "commit_sha": context.commit_sha,
+                        "architecture": architecture,
+                        "plan": plan_output,
+                        "awaiting_approval": True,
+                        "tool_calls": [call.model_dump() for call in tool_calls],
+                        "citations": list(context.citations),
+                    },
+                )
+                return
+            prompt_for_agent = f"User question: {message}\n\nInvestigation plan:\n{plan_output}"
+
+        if context is not None:
+            yield (
+                "status",
+                {
+                    "stage": "running_agent",
+                    "agent": active_agent.name,
+                    "commit_sha": context.commit_sha,
+                    "max_turns": max_turns,
+                    "architecture": architecture,
+                },
+            )
+            result = Runner.run_streamed(
+                active_agent,
+                prompt_for_agent,
+                context=context,
+                max_turns=max(2, max_turns - (1 if planner_agent is not None else 0)),
+                run_config=run_config,
+            )
+        else:
+            yield ("status", {"stage": "running_agent", "agent": active_agent.name, "max_turns": 1})
+            result = Runner.run_streamed(
+                active_agent,
+                message,
+                max_turns=1,
+                run_config=run_config,
+            )
+
         async for event in result.stream_events():
-            if isinstance(event, RawResponsesStreamEvent):
+            if isinstance(event, AgentUpdatedStreamEvent):
+                yield (
+                    "status",
+                    {
+                        "stage": "handoff",
+                        "agent": event.new_agent.name,
+                        "commit_sha": context.commit_sha if context else None,
+                        "architecture": architecture,
+                    },
+                )
+            elif isinstance(event, RawResponsesStreamEvent):
                 if getattr(event.data, "type", None) == "response.output_text.delta":
                     delta = getattr(event.data, "delta", "")
                     if isinstance(delta, str) and delta:
@@ -524,6 +774,8 @@ async def stream_agent_events(
                     "Increase the Max turns knob or narrow your question."
                 ),
                 "commit_sha": context.commit_sha if context else None,
+                "architecture": architecture if context else "single_agent",
+                "plan": plan_output,
                 "tool_calls": [call.model_dump() for call in tool_calls],
                 "citations": list(context.citations) if context else [],
             },
@@ -559,6 +811,8 @@ async def stream_agent_events(
         {
             "answer": final_text.strip(),
             "commit_sha": context.commit_sha if context else None,
+            "architecture": architecture if context else "single_agent",
+            "plan": plan_output,
             "tool_calls": [call.model_dump() for call in tool_calls],
             "citations": list(context.citations) if context else [],
         },
