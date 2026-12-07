@@ -1,0 +1,149 @@
+export const apiOrigin = "http://localhost:8000";
+
+export type BackendHealthStatus = "connecting" | "healthy" | "unavailable";
+
+export interface ApiExchange {
+  id: string;
+  endpoint: string;
+  method: "GET" | "POST";
+  prompt?: string;
+  status: number | null;
+  statusText: string;
+  ok: boolean;
+  latencyMs: number;
+  body: unknown;
+  rawText: string;
+  networkError?: string;
+  timestamp: string;
+}
+
+export async function fetchHealth(signal?: AbortSignal): Promise<boolean> {
+  const response = await fetch(`${apiOrigin}/api/health`, {
+    signal,
+    cache: "no-store",
+  });
+  if (!response.ok) return false;
+  const data: unknown = await response.json();
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "status" in data &&
+    (data as { status?: unknown }).status === "healthy"
+  );
+}
+
+export async function executeChat(
+  message: string,
+  signal?: AbortSignal,
+): Promise<ApiExchange> {
+  const started = performance.now();
+  const timestamp = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+  try {
+    const response = await fetch(`${apiOrigin}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+      signal,
+    });
+    const rawText = await response.text();
+    let body: unknown = rawText;
+    try {
+      body = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      body = rawText;
+    }
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/chat",
+      method: "POST",
+      prompt: message,
+      status: response.status,
+      statusText: response.statusText,
+      ok: response.ok,
+      latencyMs: Math.round(performance.now() - started),
+      body,
+      rawText,
+      timestamp,
+    };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/chat",
+      method: "POST",
+      prompt: message,
+      status: null,
+      statusText: isAbort ? "Aborted" : "Network Error",
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      body: null,
+      rawText: "",
+      networkError: isAbort
+        ? "Request cancelled."
+        : "Could not reach FastAPI at http://localhost:8000. Check that uvicorn is running.",
+      timestamp,
+    };
+  }
+}
+
+export async function executeHealthCheck(
+  signal?: AbortSignal,
+): Promise<ApiExchange> {
+  const started = performance.now();
+  const timestamp = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+  try {
+    const response = await fetch(`${apiOrigin}/api/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    });
+    const rawText = await response.text();
+    let body: unknown = rawText;
+    try {
+      body = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      body = rawText;
+    }
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/health",
+      method: "GET",
+      status: response.status,
+      statusText: response.statusText,
+      ok: response.ok,
+      latencyMs: Math.round(performance.now() - started),
+      body,
+      rawText,
+      timestamp,
+    };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/health",
+      method: "GET",
+      status: null,
+      statusText: isAbort ? "Aborted" : "Network Error",
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      body: null,
+      rawText: "",
+      networkError: isAbort
+        ? "Request cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
+      timestamp,
+    };
+  }
+}

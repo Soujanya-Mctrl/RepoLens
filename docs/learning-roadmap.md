@@ -1,0 +1,71 @@
+# RepoLens learning roadmap
+
+Build a tool that answers questions about a public GitHub repository and points readers to the code behind each answer. Use the project to learn where an AI application succeeds or fails across the browser, API, agent, tools, and model.
+
+For each phase, make one change yourself, run the checkpoint, and write a short lab note. Record what you expected, what you observed, and what evidence supports your explanation. Use the same repository and question when comparing behavior across changes.
+
+## Phase 0 · Trace the working app
+
+**Objective.** Explain how React, FastAPI, the Agents SDK, and Ollama communicate. Understand how validation, CORS, and provider availability affect a request.
+
+**Exercise.** Start the app with the README commands. Open the Prompt Workbench (`/`), inspect the `/architecture` diagrams, and track progress in `/learn`. Follow the frontend health check from `BackendStatus.tsx` (`lib/api.ts`) to `main.py`, then send prompts and edge cases (`422` blank/over-limit, `503` with Ollama stopped) through `repo_agent.py` to Ollama. Restore the working configuration afterward.
+
+**Checkpoint.** Show an HTTP 200 with a real answer, HTTP 422 for invalid input, and HTTP 503 for unavailable inference. Explain why the Vite page can show a healthy backend when chat returns 503.
+
+**Status.** The baseline has already been built and verified (single-turn `Agent` + `Runner.run(..., max_turns=1)` with no tools yet — see [`docs/agents-sdk.md`](./agents-sdk.md)). The exercise is your starting point.
+
+## Phase 1 · Retrieve repository evidence
+
+**Objective.** Use the GitHub REST API and understand why a repository answer needs a branch or commit, a path, and the relevant source lines.
+
+**Exercise.** Work with a small public repository you know. Resolve its default branch to a commit, list its tree, and retrieve a text file at that commit. Build these as ordinary backend functions first. Add fixtures for an unknown repository or path, a truncated tree, and a GitHub rate-limit response.
+
+**Checkpoint.** Demonstrate a real tree and file read, then open the exact GitHub source link for the same commit. Explain how the functions report incomplete results and provider failures.
+
+## Phase 2 · Let the agent choose tools
+
+**Objective.** Explain the tool-calling loop and judge whether a model chose the right tool with valid arguments.
+
+**Exercise.** Expose the tree and file reads as typed, read-only agent tools scoped to the selected repository. Start with a prompt whose answer requires reading a specific file. Try a second prompt that requires the model to discover a path. Inspect the ordered tool calls and verify the answer against the files it read.
+
+**Checkpoint.** Show one answer with verified source links and one answer that acknowledges missing evidence. Capture a failed or unhelpful tool choice and explain whether the likely cause was the prompt, schema, tool output, or model.
+
+## Phase 3 · Make the app usable
+
+**Objective.** Connect UI state, streamed events, and persisted conversation history to the same agent run.
+
+**Exercise.** Add a repository picker and tree, a chat panel with source links, and a tool activity view. First use the existing request-response pattern, then add server-sent events for text, tool activity, completion, and errors. Persist completed turns in local SQLite.
+
+**Checkpoint.** In the browser, select a public repository, ask a question, observe real tool activity, and open a cited source. Reload to recover the conversation. Interrupt a stream and confirm the UI shows its actual state and the session can accept another question.
+
+## Phase 4 · Compare local and cloud inference
+
+**Objective.** Distinguish provider compatibility, model behavior, and machine or network performance.
+
+**Exercise.** Add Groq as a server-side provider alongside Ollama. Run a few identical prompts against the same repository commit with the same instructions and tools. Record model, time to first text, total latency, tool calls, errors, and token usage where available. Record Ollama cold-start timing separately from warm runs.
+
+**Checkpoint.** Switch providers from the app and produce a small comparison table. Explain a concrete tradeoff using your observations. Label unavailable measurements so the comparison stays interpretable.
+
+## Phase 5 · Measure answer quality and improve it
+
+**Objective.** Use repeatable evaluations to decide whether a change improves grounded answers.
+
+**Exercise.** Build a 20-question evaluation set with expected facts and source paths at pinned commits. Include direct file questions, questions spanning several files, and questions the repository cannot answer. Score factual correctness and citation support separately. Save a baseline, then test one change such as context pruning or caching while keeping the evaluation set and provider fixed.
+
+**Checkpoint.** Report the score and latency before and after the change. Walk through two failures and identify which evidence the agent missed or misinterpreted. Preserve the baseline even if your experiment performs worse.
+
+## Phase 6 · Practice operating the app
+
+**Objective.** Explain the difference between running on your laptop and operating a service with shared usage, external limits, and observable failures.
+
+**Exercise.** Add request timeouts, limits on agent runs and file reads, and enough error logging to follow a run across the API, model, and GitHub. Treat repository content as untrusted input and keep tool permissions restricted to public reads. If you choose to deploy, use the planned Vercel frontend and Render backend with cloud inference. Choose a persistence strategy before relying on hosted history, and check the available quotas before enabling public traffic.
+
+**Checkpoint.** Demonstrate a healthy request and diagnose a controlled failure from the logs. If you deploy, repeat the repository question on the hosted app and verify its actual history behavior across a restart.
+
+## Choose follow-up experiments from the evidence
+
+- **Hard-to-find source files.** Test retrieval-augmented generation against the existing tool-based search on the same questions.
+- **Poor visibility into failures.** Add Arize Phoenix tracing and check whether it helps explain a failure you already recorded.
+- **A workflow that needs more explicit state.** Try Pydantic AI, LangGraph, or CrewAI one at a time while preserving the browser contract and evaluation set.
+- **Tools worth reusing elsewhere.** Expose the existing read-only repository tools through MCP and rerun their contract checks.
+- **Slow or resource-heavy local runs.** Compare llama.cpp settings or quantizations with the same inputs. Consider LoRA only after isolating a measurable behavior worth training for.

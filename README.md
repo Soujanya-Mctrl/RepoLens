@@ -1,6 +1,14 @@
 # RepoLens
 
-RepoLens is a local AI engineering project. This first milestone connects a Vite status page to FastAPI and serves answers from Qwen3 through the OpenAI Agents SDK. Use the API docs to send your first prompt.
+RepoLens is a local AI engineering project. This first milestone connects a Vite + React frontend to FastAPI and serves answers from Qwen3 through the OpenAI Agents SDK (`Agent` + `Runner.run(..., max_turns=1)`). Use the built-in **Prompt Workbench** to test prompts, edge cases, and failure modes.
+
+## Frontend views
+
+- **`/` (Prompt Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat` and `GET /api/health`, with preset experiments (`200`, `422`, `503`), readable + raw JSON views, curl export, and session history.
+- **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
+- **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, and the V1–V6 target stack.
+
+Follow the [RepoLens learning roadmap](docs/learning-roadmap.md) for exercises and checkpoints from the first local request through repository exploration, evaluation, and deployment.
 
 ## Run on Windows
 
@@ -35,13 +43,14 @@ corepack pnpm install --frozen-lockfile --store-dir $repoLensStore
 corepack pnpm dev
 ```
 
-Open the [RepoLens page](http://localhost:5173) and look for `Backend status: healthy`. In the [API docs](http://localhost:8000/docs), expand `POST /api/chat`, select **Try it out**, and execute this request.
+Open the [RepoLens Prompt Workbench](http://localhost:5173) and look for `Backend: healthy` in the header. Select the **Explain ASGI** preset (or enter your own prompt) and click **Send POST /api/chat**.
 
-```json
-{"message": "Explain ASGI in one sentence."}
-```
+Expect HTTP `200 OK` and a JSON object with an `answer` string. The first model response may take longer while Ollama loads Qwen3. If chat returns HTTP `503`, verify that Ollama is running and that `ollama list` shows the configured model. (FastAPI's OpenAPI docs remain available at `http://localhost:8000/docs` if needed.)
 
-Expect HTTP 200 and a JSON object with an `answer` string. The first model response may take longer while Ollama loads Qwen3. If chat returns HTTP 503, verify that Ollama is running and that `ollama list` shows the configured model.
+## Docs
+
+- [Learning Roadmap](docs/learning-roadmap.md) — V1 build phases (Phase 0–6) and follow-up experiments.
+- [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — Current SDK utilization (Phase 0 baseline) and upcoming capabilities (tools, streaming, structured outputs, guardrails, sessions, and tracing).
 
 ## Checks
 
