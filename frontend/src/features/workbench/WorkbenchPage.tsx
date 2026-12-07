@@ -614,14 +614,15 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           <section className="lesson" aria-labelledby="composer-title">
             <div className="lesson-heading">
               <p className="lesson-position">
-                {mode === "health"
-                  ? "GET /api/health"
-                  : mode === "repo-tree"
-                    ? "GET /api/repos/tree"
-                    : mode === "repo-file"
-                      ? "GET /api/repos/file"
-                      : "POST /api/chat"}
-                {activePreset ? ` · ${activePreset.expected}` : " · Custom"}
+                {activePreset
+                  ? activePreset.expected
+                  : mode === "health"
+                    ? "GET /api/health · Custom"
+                    : mode === "repo-tree"
+                      ? "GET /api/repos/tree · Custom"
+                      : mode === "repo-file"
+                        ? "GET /api/repos/file · Custom"
+                        : "POST /api/chat · Custom"}
               </p>
               <h2 id="composer-title">
                 {activePreset ? activePreset.title : "Custom prompt"}

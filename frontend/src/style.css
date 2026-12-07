@@ -1458,3 +1458,90 @@ a {
 .citation-open-btn:hover {
   text-decoration: underline;
 }
+
+/* Fix .phases button grid inheritance inside Explorer sidebar */
+.explorer-layout {
+  grid-template-columns: 18.5rem minmax(0, 1fr);
+}
+
+.explorer-layout .phases button.btn-primary,
+.explorer-layout .phases button.knobs-reset,
+.explorer-layout .phases button.session-open,
+.explorer-layout .phases button.session-del,
+.explorer-layout .phases button.tree-file-btn {
+  display: block;
+  min-height: 0;
+  border-left: 0;
+}
+
+.explorer-layout .phases button.btn-primary {
+  width: 100%;
+  padding: 0.5rem 0.85rem;
+  background: var(--signal);
+  border: 1px solid var(--signal);
+  color: #0b0c0a;
+  text-align: center;
+  font-weight: 600;
+}
+
+.explorer-layout .phases button.knobs-reset {
+  width: auto;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--muted);
+}
+
+.explorer-layout .phases button.session-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.2rem;
+  padding: 0.55rem 0.65rem;
+}
+
+.explorer-layout .phases button.session-del {
+  width: auto;
+  padding: 0 0.6rem;
+  border-left: 1px solid var(--rule);
+}
+
+.explorer-layout .phases button.tree-file-btn {
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.explorer-layout .phases button.tree-file-btn:hover,
+.explorer-layout .phases button.tree-file-btn[data-active="true"] {
+  color: var(--signal);
+  background: var(--panel);
+}
+
+@media (max-width: 735px) {
+  .explorer-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Explorer UX polish */
+.session-list {
+  max-height: 12.5rem;
+  overflow-y: auto;
+}
+
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 1rem;
+}
+
+.turn-thread {
+  max-height: 32rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}

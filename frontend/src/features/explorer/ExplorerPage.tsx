@@ -45,9 +45,11 @@ export function ExplorerPage() {
   const [provider, setProvider] = useState<Provider>("ollama");
   const [architecture, setArchitecture] = useState<ToolArchitecture>("single_agent");
   const [question, setQuestion] = useState<string>("");
+  const [pendingUserMsg, setPendingUserMsg] = useState<string>("");
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [interruptedMsg, setInterruptedMsg] = useState<string>("");
   const [streamError, setStreamError] = useState<string>("");
+  const [livePlan, setLivePlan] = useState<string>("");
   const [liveAnswer, setLiveAnswer] = useState<string>("");
   const [liveTools, setLiveTools] = useState<
     Array<{ index: number; name: string; arguments: string; output_preview?: string }>
@@ -55,11 +57,17 @@ export function ExplorerPage() {
   const [liveCitations, setLiveCitations] = useState<string[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const sourceSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     void refreshSessions(true);
     return () => abortRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [turns.length, liveAnswer, liveTools.length, isStreaming]);
 
   async function refreshSessions(restoreActive = false) {
     const items = await listSessions();
@@ -146,6 +154,7 @@ export function ExplorerPage() {
     if (!repo || !path) return;
     setLoadingFile(true);
     setFileError("");
+    sourceSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     try {
       const file = await fetchRepoFileJson(repo, path, commit ?? undefined);
       setSelectedFile(file);
@@ -156,8 +165,8 @@ export function ExplorerPage() {
     }
   }
 
-  async function handleSendQuestion() {
-    const clean = question.trim();
+  async function handleSendQuestion(overrideText?: string) {
+    const clean = (overrideText ?? question).trim();
     if (!clean || isStreaming) return;
 
     let session = activeSession;
@@ -185,9 +194,12 @@ export function ExplorerPage() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    setQuestion("");
+    setPendingUserMsg(clean);
     setIsStreaming(true);
     setInterruptedMsg("");
     setStreamError("");
+    setLivePlan("");
     setLiveAnswer("");
     setLiveTools([]);
     setLiveCitations([]);
@@ -196,7 +208,9 @@ export function ExplorerPage() {
     let errText = "";
 
     const handleEvent = (ev: ChatStreamEvent) => {
-      if (ev.event === "tool_call") {
+      if (ev.event === "plan") {
+        setLivePlan(ev.data.plan);
+      } else if (ev.event === "tool_call") {
         setLiveTools((prev) => [
           ...prev,
           { index: ev.data.index, name: ev.data.name, arguments: ev.data.arguments },
@@ -238,10 +252,12 @@ export function ExplorerPage() {
       abortRef.current = null;
     }
     setIsStreaming(false);
+    setPendingUserMsg("");
 
     if (res.networkError === "Request cancelled.") {
+      setQuestion(clean);
       setInterruptedMsg(
-        "Stream interrupted — partial output discarded and SQLite history kept clean. You can ask another question.",
+        "Stream interrupted — your prompt was restored and SQLite history kept clean.",
       );
       return;
     }
@@ -255,11 +271,11 @@ export function ExplorerPage() {
       ) {
         detail = (res.body as { detail: string }).detail;
       }
+      setQuestion(clean);
       setStreamError(detail);
       return;
     }
 
-    setQuestion("");
     await openSession(session.id);
     await refreshSessions(false);
   }
@@ -286,6 +302,12 @@ export function ExplorerPage() {
               type="text"
               value={repoInput}
               onChange={(e) => setRepoInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleStartSession();
+                }
+              }}
               placeholder="owner/repo"
               aria-label="Repository slug"
             />
@@ -342,11 +364,14 @@ export function ExplorerPage() {
                   className="tree-filter"
                   value={treeFilter}
                   onChange={(e) => setTreeFilter(e.target.value)}
-                  placeholder="Filter paths..."
+                  placeholder="Filter paths (e.g. README, src/)..."
                   aria-label="Filter repository file paths"
                 />
                 <p className="tree-meta">
-                  {tree.commit_sha.slice(0, 8)} · {blobEntries.length} files
+                  {tree.commit_sha.slice(0, 8)} ·{" "}
+                  {blobEntries.length > 120
+                    ? `120 of ${blobEntries.length} files (filter to narrow)`
+                    : `${blobEntries.length} files`}
                   {tree.truncated ? " (truncated)" : ""}
                 </p>
                 <ul className="tree-list">
@@ -355,6 +380,7 @@ export function ExplorerPage() {
                       <button
                         type="button"
                         className="tree-file-btn"
+                        title={entry.path}
                         data-active={selectedFile?.path === entry.path}
                         onClick={() => void handleOpenFile(entry.path)}
                       >
@@ -369,42 +395,7 @@ export function ExplorerPage() {
         </aside>
 
         <div className="lessons">
-          <section className="lesson" aria-labelledby="source-viewer-title">
-            <div className="flow-header">
-              <div>
-                <p className="lesson-position">
-                  Source viewer{" "}
-                  {selectedFile
-                    ? `· ${selectedFile.owner}/${selectedFile.repo} @ ${selectedFile.commit_sha.slice(0, 8)}`
-                    : ""}
-                </p>
-                <h2 id="source-viewer-title" className="flow-heading">
-                  {selectedFile ? selectedFile.path : "Select a file or click a citation"}
-                </h2>
-              </div>
-              {selectedFile && (
-                <a href={selectedFile.github_url} target="_blank" rel="noreferrer">
-                  Open on GitHub -&gt;
-                </a>
-              )}
-            </div>
-
-            {loadingFile && <p className="objective">Loading file from GitHub...</p>}
-            {fileError && <p className="validation-hint">{fileError}</p>}
-            {selectedFile && !loadingFile && (
-              <pre className="source-code">
-                <code>
-                  {selectedFile.content
-                    .split("\n")
-                    .slice(0, 250)
-                    .map((line, i) => `${String(i + 1).padStart(3, " ")} | ${line}`)
-                    .join("\n")}
-                </code>
-              </pre>
-            )}
-          </section>
-
-          <section className="lesson response-panel" aria-labelledby="chat-thread-title">
+          <section className="lesson" aria-labelledby="chat-thread-title">
             <div className="flow-header">
               <div>
                 <p className="lesson-position">
@@ -442,6 +433,25 @@ export function ExplorerPage() {
               </div>
             </div>
 
+            {turns.length === 0 && !isStreaming && (
+              <div className="starter-chips" aria-label="Quick prompts">
+                {[
+                  "Summarize README.md and explain what this project does.",
+                  "Explain the folder structure and main entrypoints.",
+                  "What dependencies and build tools are configured?",
+                ].map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="node-pill"
+                    onClick={() => void handleSendQuestion(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="turn-thread">
               {turns.map((turn) => (
                 <div
@@ -453,6 +463,15 @@ export function ExplorerPage() {
                     {turn.latency_ms ? <span>{turn.latency_ms} ms</span> : null}
                   </div>
                   <p className="answer-body">{turn.content}</p>
+
+                  {turn.plan && (
+                    <details className="payload-preview">
+                      <summary>Investigation plan</summary>
+                      <pre>
+                        <code>{turn.plan}</code>
+                      </pre>
+                    </details>
+                  )}
 
                   {turn.tool_calls.length > 0 && (
                     <details className="payload-preview">
@@ -496,11 +515,28 @@ export function ExplorerPage() {
                 </div>
               ))}
 
+              {isStreaming && pendingUserMsg && (
+                <div className="turn-card user">
+                  <div className="turn-meta">
+                    <strong>You</strong>
+                  </div>
+                  <p className="answer-body">{pendingUserMsg}</p>
+                </div>
+              )}
+
               {isStreaming && (
                 <div className="turn-card assistant">
                   <div className="turn-meta">
                     <strong>RepoLens (streaming...)</strong>
                   </div>
+                  {livePlan && (
+                    <details className="payload-preview" open>
+                      <summary>Investigation plan</summary>
+                      <pre>
+                        <code>{livePlan}</code>
+                      </pre>
+                    </details>
+                  )}
                   {liveTools.length > 0 && (
                     <ol className="trace-list">
                       {liveTools.map((c) => (
@@ -523,6 +559,7 @@ export function ExplorerPage() {
                   )}
                 </div>
               )}
+              <div ref={threadEndRef} />
             </div>
 
             {interruptedMsg && (
@@ -572,6 +609,54 @@ export function ExplorerPage() {
               )}
               <span className="shortcut-hint">Ctrl+Enter to send</span>
             </div>
+          </section>
+
+          <section
+            ref={sourceSectionRef}
+            className="lesson response-panel"
+            aria-labelledby="source-viewer-title"
+          >
+            <div className="flow-header">
+              <div>
+                <p className="lesson-position">
+                  Source viewer{" "}
+                  {selectedFile
+                    ? `· ${selectedFile.owner}/${selectedFile.repo} @ ${selectedFile.commit_sha.slice(0, 8)}`
+                    : ""}
+                </p>
+                <h2 id="source-viewer-title" className="flow-heading">
+                  {selectedFile ? selectedFile.path : "Click any file in the tree or a chat citation"}
+                </h2>
+              </div>
+              {selectedFile && (
+                <div className="composer-actions">
+                  <a href={selectedFile.github_url} target="_blank" rel="noreferrer">
+                    Open on GitHub -&gt;
+                  </a>
+                  <button
+                    type="button"
+                    className="knobs-reset"
+                    onClick={() => setSelectedFile(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {loadingFile && <p className="objective">Loading file from GitHub...</p>}
+            {fileError && <p className="validation-hint">{fileError}</p>}
+            {selectedFile && !loadingFile && (
+              <pre className="source-code">
+                <code>
+                  {selectedFile.content
+                    .split("\n")
+                    .slice(0, 250)
+                    .map((line, i) => `${String(i + 1).padStart(3, " ")} | ${line}`)
+                    .join("\n")}
+                </code>
+              </pre>
+            )}
           </section>
         </div>
       </div>
