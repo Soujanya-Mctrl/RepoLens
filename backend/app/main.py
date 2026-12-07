@@ -2,8 +2,8 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Annotated
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -37,6 +37,18 @@ from app.services.github import (
     parse_repo_slug,
     resolve_default_branch_commit,
 )
+from app.services.sessions import (
+    SessionDetail,
+    SessionSummary,
+    append_turn,
+    create_session,
+    delete_session,
+    get_session_with_turns,
+    init_db,
+    list_sessions,
+)
+
+Provider = Literal["ollama", "groq"]
 
 
 def _github_headers(token: str | None) -> dict[str, str]:
@@ -53,22 +65,52 @@ def _github_headers(token: str | None) -> dict[str, str]:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings()
     app.state.settings = settings
-    async with (
-        AsyncOpenAI(
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            timeout=120.0,
-            max_retries=0,
-        ) as client,
-        httpx.AsyncClient(
-            base_url=settings.github_api_base_url,
-            headers=_github_headers(settings.github_token),
-            timeout=settings.github_timeout_seconds,
-        ) as github_client,
-    ):
-        app.state.repo_agent = create_agent(client, settings.llm_model)
-        app.state.repo_agents = create_repo_agents_by_architecture(client, settings.llm_model)
-        app.state.repo_tools_agent = app.state.repo_agents["single_agent"]
+    init_db(settings.sqlite_db_path)
+
+    async with AsyncExitStack() as stack:
+        ollama_client = await stack.enter_async_context(
+            AsyncOpenAI(
+                base_url=settings.llm_base_url,
+                api_key=settings.llm_api_key,
+                timeout=120.0,
+                max_retries=0,
+            )
+        )
+        github_client = await stack.enter_async_context(
+            httpx.AsyncClient(
+                base_url=settings.github_api_base_url,
+                headers=_github_headers(settings.github_token),
+                timeout=settings.github_timeout_seconds,
+            )
+        )
+        ollama_chat = create_agent(ollama_client, settings.llm_model)
+        ollama_repo_agents = create_repo_agents_by_architecture(
+            ollama_client, settings.llm_model
+        )
+        providers: dict[str, dict[str, object]] = {
+            "ollama": {"chat": ollama_chat, "repo_agents": ollama_repo_agents}
+        }
+
+        if settings.groq_api_key and settings.groq_api_key.strip():
+            groq_client = await stack.enter_async_context(
+                AsyncOpenAI(
+                    base_url=settings.groq_base_url,
+                    api_key=settings.groq_api_key.strip(),
+                    timeout=60.0,
+                    max_retries=0,
+                )
+            )
+            providers["groq"] = {
+                "chat": create_agent(groq_client, settings.groq_model),
+                "repo_agents": create_repo_agents_by_architecture(
+                    groq_client, settings.groq_model
+                ),
+            }
+
+        app.state.providers = providers
+        app.state.repo_agent = ollama_chat
+        app.state.repo_agents = ollama_repo_agents
+        app.state.repo_tools_agent = ollama_repo_agents["single_agent"]
         app.state.github_client = github_client
         yield
 
@@ -77,15 +119,25 @@ app = FastAPI(title="RepoLens API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
 )
+
+
+class CreateSessionRequest(BaseModel):
+    repo: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    architecture: ToolArchitecture = "single_agent"
+    provider: Provider = "ollama"
+    title: Annotated[str | None, StringConstraints(max_length=120)] = None
 
 
 class ChatRequest(BaseModel):
     message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
     repo: Annotated[str | None, StringConstraints(max_length=200)] = None
     commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    session_id: Annotated[str | None, StringConstraints(max_length=64)] = None
+    provider: Provider = "ollama"
     architecture: ToolArchitecture = "single_agent"
     approved_plan: Annotated[str | None, StringConstraints(max_length=4000)] = None
     max_turns: Annotated[int, Field(ge=1, le=12)] = 6
@@ -98,6 +150,8 @@ class ChatResponse(BaseModel):
     answer: str
     commit_sha: str | None = None
     architecture: ToolArchitecture | None = None
+    provider: Provider | None = None
+    session_id: str | None = None
     plan: str | None = None
     awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
@@ -143,9 +197,71 @@ class CompareResponse(BaseModel):
     results: list[CompareResultItem]
 
 
+def _get_provider_agents(request: Request, provider: Provider) -> tuple[object, dict]:
+    if provider == "ollama":
+        return request.app.state.repo_agent, request.app.state.repo_agents
+    bundle = request.app.state.providers.get(provider)
+    if bundle is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Groq provider is not configured. Set GROQ_API_KEY in backend/.env.",
+        )
+    return bundle["chat"], bundle["repo_agents"]  # type: ignore[return-value]
+
+
 @app.get("/api/health")
-async def health() -> dict[str, str]:
-    return {"status": "healthy"}
+async def health(request: Request) -> dict[str, object]:
+    return {
+        "status": "healthy",
+        "providers": sorted(request.app.state.providers.keys()),
+    }
+
+
+@app.get("/api/sessions")
+async def api_list_sessions(request: Request) -> list[SessionSummary]:
+    return list_sessions(request.app.state.settings.sqlite_db_path)
+
+
+@app.post("/api/sessions")
+async def api_create_session(
+    payload: CreateSessionRequest, request: Request
+) -> SessionSummary:
+    try:
+        owner, name = parse_repo_slug(payload.repo)
+        pinned_sha = (payload.commit or "").strip()
+        if not pinned_sha:
+            _, pinned_sha = await resolve_default_branch_commit(
+                request.app.state.github_client,
+                owner,
+                name,
+            )
+    except GitHubError as error:
+        _raise_for_github_error(error)
+
+    return create_session(
+        request.app.state.settings.sqlite_db_path,
+        repo=f"{owner}/{name}",
+        commit_sha=pinned_sha,
+        architecture=payload.architecture,
+        provider=payload.provider,
+        title=payload.title,
+    )
+
+
+@app.get("/api/sessions/{session_id}")
+async def api_get_session(session_id: str, request: Request) -> SessionDetail:
+    detail = get_session_with_turns(request.app.state.settings.sqlite_db_path, session_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return detail
+
+
+@app.delete("/api/sessions/{session_id}")
+async def api_delete_session(session_id: str, request: Request) -> dict[str, bool]:
+    deleted = delete_session(request.app.state.settings.sqlite_db_path, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return {"deleted": True}
 
 
 @app.post("/api/chat")
@@ -153,6 +269,15 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     message = payload.message.strip()
     if not message:
         raise HTTPException(status_code=422, detail="Message must contain text.")
+
+    chat_agent, repo_agents = _get_provider_agents(request, payload.provider)
+    history: list[dict[str, str]] | None = None
+    session_id = (payload.session_id or "").strip() or None
+    if session_id:
+        detail = get_session_with_turns(request.app.state.settings.sqlite_db_path, session_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        history = [{"role": t.role, "content": t.content} for t in detail.turns]
 
     repo_slug = (payload.repo or "").strip()
     if repo_slug:
@@ -176,14 +301,15 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             max_file_bytes=request.app.state.settings.github_max_file_bytes,
             max_file_lines=payload.max_file_lines,
         )
+        started = time.perf_counter()
         try:
             is_two_stage = payload.architecture in ("plan_execute", "hitl")
             selected_agent = (
-                request.app.state.repo_agents["executor"]
+                repo_agents["executor"]
                 if is_two_stage
-                else request.app.state.repo_agents[payload.architecture]
+                else repo_agents[payload.architecture]
             )
-            if is_two_stage:
+            if is_two_stage or history is not None:
                 result = await ask_repo_agent(
                     selected_agent,
                     message,
@@ -191,12 +317,13 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
                     max_turns=payload.max_turns,
                     temperature=payload.temperature,
                     instructions=payload.instructions,
-                    planner_agent=request.app.state.repo_agents["planner"],
+                    planner_agent=repo_agents["planner"] if is_two_stage else None,
                     pause_after_plan=(
                         payload.architecture == "hitl"
                         and not (payload.approved_plan and payload.approved_plan.strip())
                     ),
                     approved_plan=payload.approved_plan,
+                    history=history,
                 )
             else:
                 result = await ask_repo_agent(
@@ -219,10 +346,28 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
                 detail="The local model returned an empty answer.",
             )
 
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        if session_id and not result.awaiting_approval:
+            db_path = request.app.state.settings.sqlite_db_path
+            append_turn(db_path, session_id, role="user", content=message, commit_sha=pinned_sha)
+            append_turn(
+                db_path,
+                session_id,
+                role="assistant",
+                content=result.answer.strip(),
+                plan=result.plan,
+                tool_calls=[c.model_dump() for c in result.tool_calls],
+                citations=result.citations,
+                latency_ms=elapsed_ms,
+                commit_sha=pinned_sha,
+            )
+
         return ChatResponse(
             answer=result.answer.strip(),
             commit_sha=result.commit_sha,
             architecture=payload.architecture,
+            provider=payload.provider,
+            session_id=session_id,
             plan=result.plan,
             awaiting_approval=result.awaiting_approval,
             tool_calls=result.tool_calls,
@@ -232,13 +377,13 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     try:
         if payload.temperature != 0.2 or (payload.instructions and payload.instructions.strip()):
             answer = await ask_agent(
-                request.app.state.repo_agent,
+                chat_agent,  # type: ignore[arg-type]
                 message,
                 temperature=payload.temperature,
                 instructions=payload.instructions,
             )
         else:
-            answer = await ask_agent(request.app.state.repo_agent, message)
+            answer = await ask_agent(chat_agent, message)  # type: ignore[arg-type]
     except (APIConnectionError, APIStatusError) as error:
         raise HTTPException(
             status_code=503,
@@ -248,7 +393,7 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     if not isinstance(answer, str) or not answer.strip():
         raise HTTPException(status_code=503, detail="The local model returned an empty answer.")
 
-    return ChatResponse(answer=answer.strip())
+    return ChatResponse(answer=answer.strip(), provider=payload.provider, session_id=session_id)
 
 
 def _format_sse(event: str, data: dict[str, object]) -> str:
@@ -261,9 +406,19 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
     if not message:
         raise HTTPException(status_code=422, detail="Message must contain text.")
 
+    chat_agent, repo_agents = _get_provider_agents(request, payload.provider)
+    history: list[dict[str, str]] | None = None
+    session_id = (payload.session_id or "").strip() or None
+    if session_id:
+        detail = get_session_with_turns(request.app.state.settings.sqlite_db_path, session_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        history = [{"role": t.role, "content": t.content} for t in detail.turns]
+
     repo_slug = (payload.repo or "").strip()
     context: RepoContext | None = None
-    active_agent = request.app.state.repo_agent
+    active_agent = chat_agent
+    pinned_sha: str | None = None
 
     if repo_slug:
         try:
@@ -288,15 +443,11 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         )
         is_two_stage = payload.architecture in ("plan_execute", "hitl")
         active_agent = (
-            request.app.state.repo_agents["executor"]
+            repo_agents["executor"]
             if is_two_stage
-            else request.app.state.repo_agents[payload.architecture]
+            else repo_agents[payload.architecture]
         )
-        planner_agent = (
-            request.app.state.repo_agents["planner"]
-            if is_two_stage
-            else None
-        )
+        planner_agent = repo_agents["planner"] if is_two_stage else None
         pause_after_plan = (
             payload.architecture == "hitl"
             and not (payload.approved_plan and payload.approved_plan.strip())
@@ -306,8 +457,9 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         pause_after_plan = False
 
     async def event_generator() -> AsyncIterator[str]:
+        started = time.perf_counter()
         async for event_name, event_data in stream_agent_events(
-            active_agent,
+            active_agent,  # type: ignore[arg-type]
             message,
             context=context,
             max_turns=payload.max_turns,
@@ -317,7 +469,33 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
             architecture=payload.architecture,
             pause_after_plan=pause_after_plan,
             approved_plan=payload.approved_plan,
+            history=history,
         ):
+            if (
+                event_name == "done"
+                and session_id
+                and not event_data.get("awaiting_approval")
+            ):
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                db_path = request.app.state.settings.sqlite_db_path
+                append_turn(
+                    db_path,
+                    session_id,
+                    role="user",
+                    content=message,
+                    commit_sha=pinned_sha,
+                )
+                append_turn(
+                    db_path,
+                    session_id,
+                    role="assistant",
+                    content=str(event_data.get("answer", "")),
+                    plan=event_data.get("plan") if isinstance(event_data.get("plan"), str) else None,
+                    tool_calls=event_data.get("tool_calls") if isinstance(event_data.get("tool_calls"), list) else [],  # type: ignore[arg-type]
+                    citations=event_data.get("citations") if isinstance(event_data.get("citations"), list) else [],  # type: ignore[arg-type]
+                    latency_ms=elapsed_ms,
+                    commit_sha=pinned_sha,
+                )
             yield _format_sse(event_name, event_data)
 
     return StreamingResponse(

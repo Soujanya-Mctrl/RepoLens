@@ -481,6 +481,24 @@ async def ask_agent(
     return result.final_output
 
 
+def _format_message_with_history(
+    message: str,
+    history: list[dict[str, str]] | None,
+) -> str:
+    if not history:
+        return message
+    recent = history[-6:]
+    lines = ["Previous conversation turns in this session:"]
+    for turn in recent:
+        role = turn.get("role", "user")
+        content = turn.get("content", "").strip()
+        if content:
+            snippet = content[:600] + ("..." if len(content) > 600 else "")
+            lines.append(f"- {role}: {snippet}")
+    lines.append(f"\nCurrent question: {message}")
+    return "\n".join(lines)
+
+
 async def ask_repo_agent(
     agent: Agent[RepoContext],
     message: str,
@@ -492,23 +510,25 @@ async def ask_repo_agent(
     planner_agent: Agent[RepoContext] | None = None,
     pause_after_plan: bool = False,
     approved_plan: str | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> AgentRunResult:
     run_config = RunConfig(model_settings=ModelSettings(temperature=temperature))
     collected_calls: list[ToolCallTrace] = []
-    prompt_for_agent = message
+    effective_message = _format_message_with_history(message, history)
+    prompt_for_agent = effective_message
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
 
     try:
         if plan_output is not None:
             prompt_for_agent = (
-                f"User question: {message}\n\n"
+                f"User question: {effective_message}\n\n"
                 f"Human-approved investigation plan:\n{plan_output}"
             )
         elif planner_agent is not None:
             plan_turns = max(2, min(3, max_turns))
             plan_result = await Runner.run(
                 planner_agent,
-                message,
+                effective_message,
                 context=context,
                 max_turns=plan_turns,
                 run_config=run_config,
@@ -530,7 +550,7 @@ async def ask_repo_agent(
                     citations=list(context.citations),
                 )
             prompt_for_agent = (
-                f"User question: {message}\n\n"
+                f"User question: {effective_message}\n\n"
                 f"Investigation plan:\n{plan_output}"
             )
 
@@ -582,6 +602,7 @@ async def stream_agent_events(
     architecture: ToolArchitecture = "single_agent",
     pause_after_plan: bool = False,
     approved_plan: str | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, object]]]:
     """Stream tool calls, tool outputs, handoffs, and text deltas from Runner.run_streamed()."""
     active_agent = (
@@ -594,13 +615,14 @@ async def stream_agent_events(
     tool_calls: list[ToolCallTrace] = []
     calls_by_id: dict[str, int] = {}
     answer_chunks: list[str] = []
-    prompt_for_agent = message
+    effective_message = _format_message_with_history(message, history)
+    prompt_for_agent = effective_message
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
 
     try:
         if context is not None and plan_output is not None:
             yield ("plan", {"plan": plan_output})
-            prompt_for_agent = f"User question: {message}\n\nHuman-approved investigation plan:\n{plan_output}"
+            prompt_for_agent = f"User question: {effective_message}\n\nHuman-approved investigation plan:\n{plan_output}"
         elif context is not None and planner_agent is not None:
             yield (
                 "status",
@@ -614,7 +636,7 @@ async def stream_agent_events(
             )
             plan_result = Runner.run_streamed(
                 planner_agent,
-                message,
+                effective_message,
                 context=context,
                 max_turns=max(2, min(3, max_turns)),
                 run_config=run_config,
@@ -659,7 +681,7 @@ async def stream_agent_events(
                     },
                 )
                 return
-            prompt_for_agent = f"User question: {message}\n\nInvestigation plan:\n{plan_output}"
+            prompt_for_agent = f"User question: {effective_message}\n\nInvestigation plan:\n{plan_output}"
 
         if context is not None:
             yield (

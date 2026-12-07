@@ -32,6 +32,8 @@ export async function fetchHealth(signal?: AbortSignal): Promise<boolean> {
   );
 }
 
+export type Provider = "ollama" | "groq";
+
 export type ToolArchitecture =
   | "single_agent"
   | "plan_execute"
@@ -42,6 +44,8 @@ export type ToolArchitecture =
 export interface ChatOptions {
   repo?: string;
   commit?: string;
+  session_id?: string;
+  provider?: Provider;
   architecture?: ToolArchitecture;
   approved_plan?: string;
   max_turns?: number;
@@ -65,6 +69,8 @@ export async function executeChat(
   const payload: Record<string, unknown> = { message };
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.session_id?.trim()) payload.session_id = options.session_id.trim();
+  if (options?.provider) payload.provider = options.provider;
   if (options?.architecture) payload.architecture = options.architecture;
   if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
@@ -287,6 +293,8 @@ export async function executeChatStream(
   const payload: Record<string, unknown> = { message };
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.session_id?.trim()) payload.session_id = options.session_id.trim();
+  if (options?.provider) payload.provider = options.provider;
   if (options?.architecture) payload.architecture = options.architecture;
   if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
@@ -570,4 +578,131 @@ export async function executeCompareStream(
         : "Could not reach FastAPI at http://localhost:8000.",
     };
   }
+}
+
+export interface SessionSummary {
+  id: string;
+  repo: string;
+  commit_sha: string | null;
+  architecture: ToolArchitecture;
+  provider: Provider;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  turn_count: number;
+}
+
+export interface SessionTurn {
+  id: number;
+  session_id: string;
+  role: "user" | "assistant";
+  content: string;
+  plan?: string | null;
+  tool_calls: Array<{
+    name: string;
+    arguments: string;
+    output_preview: string;
+    output?: string;
+  }>;
+  citations: string[];
+  latency_ms?: number | null;
+  created_at: string;
+}
+
+export interface SessionDetail {
+  session: SessionSummary;
+  turns: SessionTurn[];
+}
+
+export interface RepoTreeResponse {
+  owner: string;
+  repo: string;
+  default_branch?: string | null;
+  commit_sha: string;
+  truncated: boolean;
+  entries: Array<{ path: string; type: "blob" | "tree" | "commit"; size?: number | null }>;
+  github_url: string;
+}
+
+export interface RepoFileResponse {
+  owner: string;
+  repo: string;
+  path: string;
+  commit_sha: string;
+  size: number;
+  content: string;
+  github_url: string;
+}
+
+export async function listSessions(): Promise<SessionSummary[]> {
+  const res = await fetch(`${apiOrigin}/api/sessions`, { cache: "no-store" });
+  if (!res.ok) return [];
+  return (await res.json()) as SessionSummary[];
+}
+
+export async function createSession(params: {
+  repo: string;
+  commit?: string;
+  architecture?: ToolArchitecture;
+  provider?: Provider;
+  title?: string;
+}): Promise<SessionSummary> {
+  const res = await fetch(`${apiOrigin}/api/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
+  }
+  return (await res.json()) as SessionSummary;
+}
+
+export async function getSession(sessionId: string): Promise<SessionDetail | null> {
+  const res = await fetch(`${apiOrigin}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as SessionDetail;
+}
+
+export async function deleteSession(sessionId: string): Promise<boolean> {
+  const res = await fetch(`${apiOrigin}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+  });
+  return res.ok;
+}
+
+export async function fetchRepoTreeJson(
+  repo: string,
+  commit?: string,
+): Promise<RepoTreeResponse> {
+  const q = new URLSearchParams({ repo: repo.trim() });
+  if (commit?.trim()) q.set("commit", commit.trim());
+  const res = await fetch(`${apiOrigin}/api/repos/tree?${q.toString()}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
+  }
+  return (await res.json()) as RepoTreeResponse;
+}
+
+export async function fetchRepoFileJson(
+  repo: string,
+  path: string,
+  commit?: string,
+): Promise<RepoFileResponse> {
+  const q = new URLSearchParams({ repo: repo.trim(), path: path.trim() });
+  if (commit?.trim()) q.set("commit", commit.trim());
+  const res = await fetch(`${apiOrigin}/api/repos/file?${q.toString()}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
+  }
+  return (await res.json()) as RepoFileResponse;
 }

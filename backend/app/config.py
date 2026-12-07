@@ -17,3 +17,9 @@ class Settings(BaseSettings):
     github_token: str | None = None
     github_timeout_seconds: float = 15.0
     github_max_file_bytes: int = 200_000
+
+    sqlite_db_path: Path = Path(__file__).resolve().parents[1] / ".repolens.db"
+
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_api_key: str | None = None
+    groq_model: str = "llama-3.3-70b-versatile"

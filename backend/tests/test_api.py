@@ -25,7 +25,8 @@ def test_health_allows_local_frontend(client):
     response = client.get("/api/health", headers={"Origin": origin})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "healthy"}
+    assert response.json()["status"] == "healthy"
+    assert "ollama" in response.json()["providers"]
     assert response.headers["access-control-allow-origin"] == origin
 
 
@@ -304,3 +305,54 @@ def test_chat_compare_stream_emits_start_arch_events_and_done(client, monkeypatc
     assert "event: compare_done" in response.text
     assert "Hi from single_agent" in response.text
     assert "Hi from handoffs" in response.text
+
+
+def test_sessions_crud_and_chat_persistence(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(client.app.state.settings, "sqlite_db_path", tmp_path / "api.db")
+    from app.services.sessions import init_db
+
+    init_db(client.app.state.settings.sqlite_db_path)
+
+    async def fake_resolve(_client, owner, repo):
+        return "main", "pin555"
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+
+    created = client.post("/api/sessions", json={"repo": "pallets/click"})
+    assert created.status_code == 200
+    sid = created.json()["id"]
+    assert created.json()["commit_sha"] == "pin555"
+
+    async def fake_repo_agent(_agent, message, context, **_kwargs):
+        return AgentRunResult(
+            answer=f"Answer to: {message}",
+            commit_sha=context.commit_sha,
+            tool_calls=[],
+            citations=["https://github.com/pallets/click/blob/pin555/README.md"],
+        )
+
+    monkeypatch.setattr(main, "ask_repo_agent", fake_repo_agent)
+
+    chat_res = client.post(
+        "/api/chat",
+        json={"message": "Explain Click", "repo": "pallets/click", "commit": "pin555", "session_id": sid},
+    )
+    assert chat_res.status_code == 200
+    assert chat_res.json()["session_id"] == sid
+
+    detail = client.get(f"/api/sessions/{sid}")
+    assert detail.status_code == 200
+    assert len(detail.json()["turns"]) == 2
+
+    deleted = client.delete(f"/api/sessions/{sid}")
+    assert deleted.status_code == 200
+    assert client.get(f"/api/sessions/{sid}").status_code == 404
+
+
+def test_unconfigured_groq_provider_returns_503(client):
+    res = client.post(
+        "/api/chat",
+        json={"message": "Hello", "provider": "groq"},
+    )
+    assert res.status_code == 503
+    assert "GROQ_API_KEY" in res.json()["detail"]

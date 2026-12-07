@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { BackendStatus } from "./components/BackendStatus";
 import { ArchitecturePage } from "./features/architecture/ArchitecturePage";
 import { ComparePage } from "./features/compare/ComparePage";
+import { ExplorerPage } from "./features/explorer/ExplorerPage";
 import { LearningPage } from "./features/learning/LearningPage";
 import { WorkbenchPage } from "./features/workbench/WorkbenchPage";
 
-type Route = "/" | "/compare" | "/learn" | "/architecture";
+type Route = "/" | "/explorer" | "/compare" | "/learn" | "/architecture";
 
 function normalizeRoute(pathname: string): Route {
+  if (pathname.startsWith("/explorer")) return "/explorer";
   if (pathname.startsWith("/compare")) return "/compare";
   if (pathname.startsWith("/learn")) return "/learn";
   if (pathname.startsWith("/architecture")) return "/architecture";
@@ -64,6 +66,16 @@ export function App() {
                 Workbench
               </a>
               <a
+                href="/explorer"
+                aria-current={route === "/explorer" ? "page" : undefined}
+                onClick={(event) => {
+                  event.preventDefault();
+                  navigate("/explorer");
+                }}
+              >
+                Explorer
+              </a>
+              <a
                 href="/compare"
                 aria-current={route === "/compare" ? "page" : undefined}
                 onClick={(event) => {
@@ -101,6 +113,8 @@ export function App() {
 
       {route === "/learn" ? (
         <LearningPage onNavigate={navigate} />
+      ) : route === "/explorer" ? (
+        <ExplorerPage />
       ) : route === "/compare" ? (
         <ComparePage />
       ) : route === "/architecture" ? (
