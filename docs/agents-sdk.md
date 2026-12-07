@@ -2,9 +2,9 @@
 
 RepoLens uses the **OpenAI Agents SDK** (`openai-agents`) in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py) to connect FastAPI to local or cloud OpenAI-compatible inference.
 
-## Current utilization (Phase 0 baseline)
+## Current utilization (Phase 0 baseline, Phase 1 repo service ready)
 
-Right now, RepoLens uses only the minimal core (~10–15% of the SDK) to prove end-to-end plumbing:
+Right now, RepoLens uses only the minimal core (~10–15% of the SDK) to prove end-to-end plumbing, while Phase 1's GitHub REST API functions (`fetch_repo_tree`, `fetch_repo_file` in [`backend/app/services/github.py`](../backend/app/services/github.py)) are built and tested as plain Python functions ready to be wrapped as `@function_tool`s in Phase 2:
 
 - **`Agent`**: Single agent (`name="RepoLens"`) with a static `instructions` string.
 - **`OpenAIChatCompletionsModel`**: Adapts an `AsyncOpenAI` client pointing to local Ollama (`http://localhost:11434/v1`, `qwen3:4b-instruct`).

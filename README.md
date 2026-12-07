@@ -4,7 +4,7 @@ RepoLens is a local AI engineering project. This first milestone connects a Vite
 
 ## Frontend views
 
-- **`/` (Prompt Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat` and `GET /api/health`, with preset experiments (`200`, `422`, `503`), readable + raw JSON views, curl export, and session history.
+- **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 7 preset experiments (`200`, `422`, `503`, GitHub tree/file), a live **Architecture path** flow diagram, readable + raw JSON views, curl export, and session history.
 - **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
 - **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, and the V1–V6 target stack.
 
@@ -31,7 +31,7 @@ uv sync --locked
 uv run --locked uvicorn app.main:app --reload --port 8000
 ```
 
-The backend defaults to local Ollama. To change its settings, copy `backend/.env.example` to `backend/.env` and edit the values there.
+The backend defaults to local Ollama and unauthenticated GitHub REST API reads (60 req/hr). To change settings or add an optional `GITHUB_TOKEN` (5,000 req/hr), copy `backend/.env.example` to `backend/.env` and edit the values there.
 
 Open a second PowerShell window at the repository root and start Vite.
 

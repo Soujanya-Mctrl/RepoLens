@@ -69,7 +69,7 @@ export function App() {
                   navigate("/learn");
                 }}
               >
-                /learn
+                Learn
               </a>
               <a
                 href="/architecture"
@@ -79,7 +79,7 @@ export function App() {
                   navigate("/architecture");
                 }}
               >
-                /architecture
+                Architecture
               </a>
             </nav>
           </div>
@@ -92,7 +92,7 @@ export function App() {
       ) : route === "/architecture" ? (
         <ArchitecturePage />
       ) : (
-        <WorkbenchPage />
+        <WorkbenchPage onNavigate={navigate} />
       )}
     </>
   );

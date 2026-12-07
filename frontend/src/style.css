@@ -850,3 +850,117 @@ a {
   font-weight: 400;
   font-size: 0.85em;
 }
+
+.repo-inputs {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 1.35rem;
+}
+
+.repo-inputs label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.repo-inputs input {
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+  font: inherit;
+  font-weight: 400;
+  color: #eff0e9;
+  background: #0b0c0a;
+  border: 1px solid var(--rule);
+}
+
+.repo-inputs input:focus {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.pipeline-strip {
+  margin-top: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--rule);
+  background: #0b0c0a;
+  font-size: 0.825rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pipeline-strip strong {
+  color: #eff0e9;
+}
+
+.pipeline-strip code {
+  color: var(--signal);
+}
+
+/* Live RequestFlowDiagram inside Workbench */
+.flow-panel {
+  margin-top: 0.85rem;
+}
+
+.flow-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 0.5rem 1rem;
+}
+
+.flow-heading {
+  font-size: clamp(1.15rem, 2.2vw, 1.5rem);
+}
+
+.flow-link {
+  font-size: 0.85rem;
+}
+
+.diagram-canvas.compact {
+  margin-top: 0.9rem;
+  padding: 0.5rem;
+}
+
+.flow-node rect {
+  fill: var(--panel);
+  stroke: var(--rule);
+  stroke-width: 1.5;
+}
+
+.flow-node[data-tone="active"] rect,
+.flow-node[data-tone="ok"] rect {
+  stroke: var(--signal);
+}
+
+.flow-node[data-tone="ok"] .svg-title,
+.flow-node[data-tone="active"] .svg-title {
+  fill: var(--signal);
+}
+
+.flow-node[data-tone="warn"] rect {
+  stroke: #ffb84a;
+}
+
+.flow-node[data-tone="warn"] .svg-title {
+  fill: #ffb84a;
+}
+
+.flow-node[data-tone="error"] rect {
+  stroke: #ff6b6b;
+}
+
+.flow-node[data-tone="error"] .svg-title {
+  fill: #ff6b6b;
+}
+
+.flow-node[data-tone="dim"] {
+  opacity: 0.45;
+}
+
+.flow-caption {
+  margin-top: 0.65rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}

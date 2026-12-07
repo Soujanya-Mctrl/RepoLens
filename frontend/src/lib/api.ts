@@ -147,3 +147,68 @@ export async function executeHealthCheck(
     };
   }
 }
+
+export async function executeRepoRequest(
+  endpointPath: "/api/repos/tree" | "/api/repos/file",
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<ApiExchange> {
+  const started = performance.now();
+  const timestamp = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value.trim()) search.set(key, value.trim());
+  }
+  const url = `${apiOrigin}${endpointPath}?${search.toString()}`;
+
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    });
+    const rawText = await response.text();
+    let body: unknown = rawText;
+    try {
+      body = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      body = rawText;
+    }
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: endpointPath,
+      method: "GET",
+      prompt: `${params.repo ?? ""}${params.path ? ` · ${params.path}` : ""}`,
+      status: response.status,
+      statusText: response.statusText,
+      ok: response.ok,
+      latencyMs: Math.round(performance.now() - started),
+      body,
+      rawText,
+      timestamp,
+    };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: endpointPath,
+      method: "GET",
+      prompt: `${params.repo ?? ""}${params.path ? ` · ${params.path}` : ""}`,
+      status: null,
+      statusText: isAbort ? "Aborted" : "Network Error",
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      body: null,
+      rawText: "",
+      networkError: isAbort
+        ? "Request cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
+      timestamp,
+    };
+  }
+}

@@ -4,6 +4,13 @@ from fastapi.testclient import TestClient
 from openai import APIConnectionError
 
 from app import main
+from app.services.github import (
+    GitHubRateLimitError,
+    RepoFileResult,
+    RepoNotFoundError,
+    RepoTreeResult,
+    TreeEntry,
+)
 
 
 @pytest.fixture
@@ -50,3 +57,60 @@ def test_inference_outage_preserves_backend_health(client, monkeypatch):
     assert response.status_code == 503
     assert "Ollama" in response.json()["detail"]
     assert client.get("/api/health").status_code == 200
+
+
+def test_repo_tree_endpoint_returns_tree(client, monkeypatch):
+    async def fake_tree(_client, owner, repo, *, commit_sha=None):
+        assert (owner, repo, commit_sha) == ("pallets", "click", None)
+        return RepoTreeResult(
+            owner=owner,
+            repo=repo,
+            default_branch="main",
+            commit_sha="abc123",
+            truncated=False,
+            entries=[TreeEntry(path="README.md", type="blob", size=100)],
+            github_url="https://github.com/pallets/click/tree/abc123",
+        )
+
+    monkeypatch.setattr(main, "fetch_repo_tree", fake_tree)
+    response = client.get("/api/repos/tree", params={"repo": "pallets/click"})
+
+    assert response.status_code == 200
+    assert response.json()["commit_sha"] == "abc123"
+
+
+def test_repo_file_endpoint_maps_not_found_and_rate_limit(client, monkeypatch):
+    async def missing_file(_client, _owner, _repo, _path, *, commit_sha=None, max_file_bytes=200_000):
+        raise RepoNotFoundError("Repository, commit, or path not found on GitHub.")
+
+    monkeypatch.setattr(main, "fetch_repo_file", missing_file)
+    not_found = client.get("/api/repos/file", params={"repo": "octo/demo", "path": "nope.py"})
+    assert not_found.status_code == 404
+
+    async def rate_limited(_client, _owner, _repo, _path, *, commit_sha=None, max_file_bytes=200_000):
+        raise GitHubRateLimitError("GitHub API rate limit exceeded.")
+
+    monkeypatch.setattr(main, "fetch_repo_file", rate_limited)
+    limited = client.get("/api/repos/file", params={"repo": "octo/demo", "path": "README.md"})
+    assert limited.status_code == 429
+
+
+def test_repo_file_endpoint_returns_file_and_permalink(client, monkeypatch):
+    async def fake_file(_client, owner, repo, path, *, commit_sha=None, max_file_bytes=200_000):
+        return RepoFileResult(
+            owner=owner,
+            repo=repo,
+            path=path,
+            commit_sha=commit_sha or "abc123",
+            size=12,
+            content="print('hi')\n",
+            github_url=f"https://github.com/{owner}/{repo}/blob/{commit_sha or 'abc123'}/{path}",
+        )
+
+    monkeypatch.setattr(main, "fetch_repo_file", fake_file)
+    response = client.get(
+        "/api/repos/file",
+        params={"repo": "pallets/click", "path": "src/click/__init__.py", "commit": "abc123"},
+    )
+    assert response.status_code == 200
+    assert response.json()["github_url"] == "https://github.com/pallets/click/blob/abc123/src/click/__init__.py"

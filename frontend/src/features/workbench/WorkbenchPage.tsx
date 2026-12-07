@@ -1,65 +1,93 @@
 import { useEffect, useRef, useState } from "react";
+import { RequestFlowDiagram } from "../../components/RequestFlowDiagram";
 import {
   type ApiExchange,
   apiOrigin,
   executeChat,
   executeHealthCheck,
+  executeRepoRequest,
 } from "../../lib/api";
 
 interface PresetExperiment {
   id: string;
   title: string;
   expected: string;
+  pipeline: string;
   description: string;
-  method: "POST" | "GET";
+  mode: "chat" | "health" | "repo-tree" | "repo-file";
   message: string;
 }
 
 const presets: PresetExperiment[] = [
   {
     id: "asgi",
-    title: "Explain ASGI",
-    expected: "HTTP 200",
+    title: "Ask the AI agent",
+    expected: "POST /api/chat · 200",
+    pipeline: "Browser -> FastAPI (validate) -> Agents SDK -> Ollama (qwen3:4b-instruct)",
     description:
-      "Baseline prompt from README. Traces FastAPI -> OpenAI Agents SDK -> Ollama (Qwen3).",
-    method: "POST",
+      "Normal prompt from the README. Sends a question to your local Qwen3 model and returns its answer.",
+    mode: "chat",
     message: "Explain ASGI in one sentence.",
   },
   {
     id: "agent-loop",
-    title: "Agent vs LLM call",
-    expected: "HTTP 200",
+    title: "Compare agent vs LLM",
+    expected: "POST /api/chat · 200",
+    pipeline: "Browser -> FastAPI (validate) -> Agents SDK -> Ollama (qwen3:4b-instruct)",
     description:
-      "Ask the RepoLens agent a software architecture question and inspect latency.",
-    method: "POST",
+      "Asks a multi-part engineering question so you can observe response formatting and model latency.",
+    mode: "chat",
     message:
       "What is the difference between a single-turn LLM call and an agent loop? Answer in 3 bullet points.",
   },
   {
     id: "blank",
-    title: "Blank whitespace",
-    expected: "HTTP 422",
+    title: "Test blank input",
+    expected: "POST /api/chat · 422",
+    pipeline: "Browser -> FastAPI (.strip() check) -> Rejected before Ollama",
     description:
-      "Passes Pydantic min_length=1, then fails FastAPI's .strip() check in POST /api/chat.",
-    method: "POST",
+      "Intentionally sends only spaces. FastAPI rejects it with HTTP 422 before calling the AI model.",
+    mode: "chat",
     message: "   ",
   },
   {
     id: "too-long",
-    title: "Over 4000 chars",
-    expected: "HTTP 422",
+    title: "Test >4000 char limit",
+    expected: "POST /api/chat · 422",
+    pipeline: "Browser -> Pydantic StringConstraints(max_length=4000) -> Rejected",
     description:
-      "4001 characters. Triggers Pydantic StringConstraints(max_length=4000) before reaching the agent.",
-    method: "POST",
+      "Intentionally sends 4001 characters to verify schema length limits return HTTP 422.",
+    mode: "chat",
     message: "x".repeat(4001),
   },
   {
     id: "health",
-    title: "Probe /api/health",
-    expected: "HTTP 200",
+    title: "Check server health",
+    expected: "GET /api/health · 200",
+    pipeline: "Browser -> FastAPI /api/health (does not call Ollama)",
     description:
-      "Calls GET /api/health directly. Stays 200 even when Ollama is stopped.",
-    method: "GET",
+      "Verifies FastAPI is alive. Stays 200 OK even when Ollama is stopped and chat returns 503.",
+    mode: "health",
+    message: "",
+  },
+  {
+    id: "repo-tree",
+    title: "List GitHub repo files",
+    expected: "GET /api/repos/tree · 200",
+    pipeline: "Browser -> FastAPI -> GitHub REST API (resolve default branch -> commit SHA -> tree)",
+    description:
+      "Phase 1: Resolves a public repo's default branch to a pinned commit SHA and lists its files.",
+    mode: "repo-tree",
+    message: "",
+  },
+  {
+    id: "repo-file",
+    title: "Read GitHub file",
+    expected: "GET /api/repos/file · 200",
+    pipeline: "Browser -> FastAPI -> GitHub REST API (pinned commit -> UTF-8 decode + permalink)",
+    description:
+      "Phase 1: Fetches a file at a pinned commit SHA and builds the exact github.com source link.",
+    mode: "repo-file",
     message: "",
   },
 ];
@@ -72,11 +100,14 @@ function getStatusTone(exchange: ApiExchange): "ok" | "warn" | "error" {
   return "error";
 }
 
-function getReadableExplanation(exchange: ApiExchange): {
+interface ReadableExplanation {
   headline: string;
   body: string;
   hint?: string;
-} {
+  githubUrl?: string;
+}
+
+function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
   if (exchange.networkError) {
     return {
       headline: "FastAPI unreachable",
@@ -92,6 +123,54 @@ function getReadableExplanation(exchange: ApiExchange): {
     };
   }
 
+  if (
+    exchange.endpoint === "/api/repos/tree" &&
+    exchange.ok &&
+    typeof exchange.body === "object" &&
+    exchange.body !== null
+  ) {
+    const data = exchange.body as {
+      owner?: string;
+      repo?: string;
+      commit_sha?: string;
+      default_branch?: string;
+      truncated?: boolean;
+      entries?: Array<{ path: string; type: string }>;
+      github_url?: string;
+    };
+    const preview = (data.entries ?? [])
+      .slice(0, 25)
+      .map((entry) => `${entry.type === "tree" ? "[dir]" : "[file]"} ${entry.path}`)
+      .join("\n");
+    return {
+      headline: `${data.owner}/${data.repo} @ ${(data.commit_sha ?? "").slice(0, 10)}`,
+      body: preview || "(empty tree)",
+      hint: `${data.entries?.length ?? 0} entries · truncated=${String(Boolean(data.truncated))}${data.default_branch ? ` · default_branch=${data.default_branch}` : ""}`,
+      githubUrl: data.github_url,
+    };
+  }
+
+  if (
+    exchange.endpoint === "/api/repos/file" &&
+    exchange.ok &&
+    typeof exchange.body === "object" &&
+    exchange.body !== null
+  ) {
+    const data = exchange.body as {
+      path?: string;
+      commit_sha?: string;
+      size?: number;
+      content?: string;
+      github_url?: string;
+    };
+    return {
+      headline: `${data.path} @ ${(data.commit_sha ?? "").slice(0, 10)}`,
+      body: data.content ?? "",
+      hint: `${data.size ?? 0} bytes · UTF-8`,
+      githubUrl: data.github_url,
+    };
+  }
+
   if (exchange.ok && typeof exchange.body === "object" && exchange.body !== null) {
     const answer = (exchange.body as { answer?: unknown }).answer;
     if (typeof answer === "string") {
@@ -100,6 +179,34 @@ function getReadableExplanation(exchange: ApiExchange): {
         body: answer,
       };
     }
+  }
+
+  if (exchange.status === 404 || exchange.status === 429 || exchange.status === 502) {
+    let detailText = `HTTP ${exchange.status}`;
+    if (typeof exchange.body === "object" && exchange.body !== null && "detail" in exchange.body) {
+      const detail = (exchange.body as { detail: unknown }).detail;
+      if (typeof detail === "string") detailText = detail;
+    }
+    if (exchange.status === 404 && detailText === "Not Found") {
+      return {
+        headline: "Backend route not loaded (404)",
+        body: `FastAPI does not have ${exchange.endpoint} registered in the running process.`,
+        hint: "Restart uvicorn in backend/ (`uv run --locked uvicorn app.main:app --reload --port 8000`) to load the Phase 1 endpoints.",
+      };
+    }
+    return {
+      headline:
+        exchange.status === 404
+          ? "Not found on GitHub (404)"
+          : exchange.status === 429
+            ? "GitHub rate limit (429)"
+            : "Upstream error (502)",
+      body: detailText,
+      hint:
+        exchange.status === 404
+          ? "Verify the repo is public and spelled owner/repo (private repos require GITHUB_TOKEN in backend/.env)."
+          : undefined,
+    };
   }
 
   if (exchange.status === 422) {
@@ -135,9 +242,16 @@ function getReadableExplanation(exchange: ApiExchange): {
   };
 }
 
-export function WorkbenchPage() {
+interface WorkbenchPageProps {
+  onNavigate: (path: string) => void;
+}
+
+export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(presets[0].id);
   const [message, setMessage] = useState<string>(presets[0].message);
+  const [repoSlug, setRepoSlug] = useState<string>("pallets/click");
+  const [filePath, setFilePath] = useState<string>("README.md");
+  const [commitSha, setCommitSha] = useState<string>("");
   const [isSending, setIsSending] = useState(false);
   const [latest, setLatest] = useState<ApiExchange | null>(null);
   const [history, setHistory] = useState<ApiExchange[]>([]);
@@ -146,7 +260,9 @@ export function WorkbenchPage() {
   const abortRef = useRef<AbortController | null>(null);
 
   const activePreset = presets.find((p) => p.id === selectedPresetId) ?? null;
-  const isHealthMode = activePreset?.method === "GET";
+  const mode = activePreset?.mode ?? "chat";
+  const isHealthMode = mode === "health";
+  const isRepoMode = mode === "repo-tree" || mode === "repo-file";
 
   useEffect(() => {
     return () => {
@@ -156,7 +272,7 @@ export function WorkbenchPage() {
 
   function selectPreset(preset: PresetExperiment) {
     setSelectedPresetId(preset.id);
-    if (preset.method === "POST") {
+    if (preset.mode === "chat") {
       setMessage(preset.message);
     }
   }
@@ -168,9 +284,33 @@ export function WorkbenchPage() {
     abortRef.current = controller;
 
     setIsSending(true);
-    const result = isHealthMode
-      ? await executeHealthCheck(controller.signal)
-      : await executeChat(message, controller.signal);
+    let result: ApiExchange;
+    if (mode === "health") {
+      result = await executeHealthCheck(controller.signal);
+    } else if (mode === "repo-tree") {
+      result = await executeRepoRequest(
+        "/api/repos/tree",
+        { repo: repoSlug, commit: commitSha },
+        controller.signal,
+      );
+      if (
+        result.ok &&
+        typeof result.body === "object" &&
+        result.body !== null &&
+        "commit_sha" in result.body &&
+        typeof (result.body as { commit_sha?: unknown }).commit_sha === "string"
+      ) {
+        setCommitSha((result.body as { commit_sha: string }).commit_sha);
+      }
+    } else if (mode === "repo-file") {
+      result = await executeRepoRequest(
+        "/api/repos/file",
+        { repo: repoSlug, path: filePath, commit: commitSha },
+        controller.signal,
+      );
+    } else {
+      result = await executeChat(message, controller.signal);
+    }
 
     if (abortRef.current === controller) {
       abortRef.current = null;
@@ -185,19 +325,30 @@ export function WorkbenchPage() {
   }
 
   function handleCopyCurl() {
-    const command = isHealthMode
-      ? `curl -i ${apiOrigin}/api/health`
-      : `curl -i -X POST ${apiOrigin}/api/chat -H "Content-Type: application/json" -d ${JSON.stringify(
-          JSON.stringify({ message }),
-        )}`;
+    let command: string;
+    if (mode === "health") {
+      command = `curl -i ${apiOrigin}/api/health`;
+    } else if (mode === "repo-tree") {
+      const q = new URLSearchParams({ repo: repoSlug.trim() });
+      if (commitSha.trim()) q.set("commit", commitSha.trim());
+      command = `curl -i "${apiOrigin}/api/repos/tree?${q.toString()}"`;
+    } else if (mode === "repo-file") {
+      const q = new URLSearchParams({ repo: repoSlug.trim(), path: filePath.trim() });
+      if (commitSha.trim()) q.set("commit", commitSha.trim());
+      command = `curl -i "${apiOrigin}/api/repos/file?${q.toString()}"`;
+    } else {
+      command = `curl -i -X POST ${apiOrigin}/api/chat -H "Content-Type: application/json" -d ${JSON.stringify(
+        JSON.stringify({ message }),
+      )}`;
+    }
     void navigator.clipboard?.writeText(command).then(() => {
       setCopiedCurl(true);
       window.setTimeout(() => setCopiedCurl(false), 1800);
     });
   }
 
-  const trimmedEmpty = !isHealthMode && message.trim().length === 0;
-  const overLimit = !isHealthMode && message.length > 4000;
+  const trimmedEmpty = mode === "chat" && message.trim().length === 0;
+  const overLimit = mode === "chat" && message.length > 4000;
   const payloadPreview =
     message.length > 240
       ? JSON.stringify({ message: `${message.slice(0, 120)}... (${message.length} chars)` }, null, 2)
@@ -208,10 +359,10 @@ export function WorkbenchPage() {
   return (
     <main className="frame">
       <div className="intro">
-        <h1>Prompt workbench</h1>
+        <h1>API &amp; Agent Workbench</h1>
         <p>
-          Replace Swagger with an interactive console for{" "}
-          <code>POST /api/chat</code> and <code>GET /api/health</code>.
+          Test the local AI agent, server health, and GitHub repo reader—with
+          plain-English explanations alongside live HTTP &amp; JSON details.
         </p>
       </div>
 
@@ -256,19 +407,27 @@ export function WorkbenchPage() {
           </label>
 
           <div className="contract-box" aria-label="API contract">
-            <h3>Contract</h3>
+            <h3>API Contract</h3>
             <dl>
               <div>
                 <dt>POST /api/chat</dt>
-                <dd>{"{ message: 1..4000 chars } -> { answer }"}</dd>
+                <dd>{"{ message: 1..4000 } -> { answer }"}</dd>
               </div>
               <div>
                 <dt>GET /api/health</dt>
                 <dd>{"-> { status: \"healthy\" }"}</dd>
               </div>
               <div>
-                <dt>Status codes</dt>
-                <dd>200 OK · 422 Invalid · 503 Ollama down</dd>
+                <dt>GET /api/repos/tree</dt>
+                <dd>{"?repo=owner/repo -> pinned tree"}</dd>
+              </div>
+              <div>
+                <dt>GET /api/repos/file</dt>
+                <dd>{"?repo=&path= -> UTF-8 + permalink"}</dd>
+              </div>
+              <div>
+                <dt>HTTP Statuses</dt>
+                <dd>200 OK · 404 Missing · 422 Invalid · 429 Rate limit · 503 Ollama down</dd>
               </div>
             </dl>
           </div>
@@ -278,7 +437,13 @@ export function WorkbenchPage() {
           <section className="lesson" aria-labelledby="composer-title">
             <div className="lesson-heading">
               <p className="lesson-position">
-                {isHealthMode ? "GET /api/health" : "POST /api/chat"}
+                {mode === "health"
+                  ? "GET /api/health"
+                  : mode === "repo-tree"
+                    ? "GET /api/repos/tree"
+                    : mode === "repo-file"
+                      ? "GET /api/repos/file"
+                      : "POST /api/chat"}
                 {activePreset ? ` · ${activePreset.expected}` : " · Custom"}
               </p>
               <h2 id="composer-title">
@@ -289,9 +454,51 @@ export function WorkbenchPage() {
                   ? activePreset.description
                   : "Send a custom message string to the FastAPI chat endpoint."}
               </p>
+              <p className="pipeline-strip">
+                <strong>Pipeline:</strong>{" "}
+                <code>
+                  {activePreset
+                    ? activePreset.pipeline
+                    : "Browser -> FastAPI (validate) -> Agents SDK -> Ollama (qwen3:4b-instruct)"}
+                </code>
+              </p>
             </div>
 
-            {!isHealthMode && (
+            {isRepoMode && (
+              <div className="repo-inputs">
+                <label>
+                  Repository (owner/repo or GitHub URL)
+                  <input
+                    type="text"
+                    value={repoSlug}
+                    onChange={(e) => setRepoSlug(e.target.value)}
+                    placeholder="pallets/click"
+                  />
+                </label>
+                {mode === "repo-file" && (
+                  <label>
+                    File path
+                    <input
+                      type="text"
+                      value={filePath}
+                      onChange={(e) => setFilePath(e.target.value)}
+                      placeholder="README.md"
+                    />
+                  </label>
+                )}
+                <label>
+                  Pinned commit SHA (optional — auto-resolves default branch)
+                  <input
+                    type="text"
+                    value={commitSha}
+                    onChange={(e) => setCommitSha(e.target.value)}
+                    placeholder="Leave blank to resolve HEAD commit"
+                  />
+                </label>
+              </div>
+            )}
+
+            {mode === "chat" && (
               <div className="composer-field">
                 <div className="composer-meta">
                   <label htmlFor="prompt-input">Message</label>
@@ -340,9 +547,13 @@ export function WorkbenchPage() {
               >
                 {isSending
                   ? "Sending..."
-                  : isHealthMode
+                  : mode === "health"
                     ? "Run GET /api/health"
-                    : "Send POST /api/chat"}
+                    : mode === "repo-tree"
+                      ? "Run GET /api/repos/tree"
+                      : mode === "repo-file"
+                        ? "Run GET /api/repos/file"
+                        : "Send POST /api/chat"}
               </button>
 
               {isSending && (
@@ -351,7 +562,7 @@ export function WorkbenchPage() {
                 </button>
               )}
 
-              {!isHealthMode && (
+              {mode === "chat" && (
                 <button
                   className="btn-secondary"
                   type="button"
@@ -373,12 +584,12 @@ export function WorkbenchPage() {
                 {copiedCurl ? "Copied curl" : "Copy curl"}
               </button>
 
-              {!isHealthMode && (
+              {mode === "chat" && (
                 <span className="shortcut-hint">Ctrl+Enter to send</span>
               )}
             </div>
 
-            {!isHealthMode && (
+            {mode === "chat" && (
               <details className="payload-preview">
                 <summary>Request JSON body</summary>
                 <pre>
@@ -387,6 +598,13 @@ export function WorkbenchPage() {
               </details>
             )}
           </section>
+
+          <RequestFlowDiagram
+            mode={mode}
+            isSending={isSending}
+            latest={latest}
+            onOpenArchitecture={() => onNavigate("/architecture")}
+          />
 
           <section className="lesson response-panel" aria-labelledby="response-title">
             <div className="response-header">
@@ -426,9 +644,9 @@ export function WorkbenchPage() {
 
             {!isSending && !latest && (
               <p className="objective">
-                Choose an experiment on the left or type a prompt above, then
-                click <strong>Send POST /api/chat</strong> to inspect the live
-                response, status code, and latency.
+                Pick an experiment on the left (or edit the inputs above) and
+                click the green button to see what happened in plain English
+                alongside the exact HTTP status, latency, and raw JSON.
               </p>
             )}
 
@@ -454,16 +672,33 @@ export function WorkbenchPage() {
                 </div>
 
                 {responseView === "readable" ? (
-                  <div
-                    className="checkpoint"
-                    data-tone={getStatusTone(latest)}
-                  >
-                    <h3>{readable.headline}</h3>
-                    <p className="answer-body">{readable.body}</p>
-                    {readable.hint && (
-                      <p className="answer-hint">{readable.hint}</p>
-                    )}
-                  </div>
+                  <>
+                    <div
+                      className="checkpoint"
+                      data-tone={getStatusTone(latest)}
+                    >
+                      <h3>{readable.headline}</h3>
+                      <p className="answer-body">{readable.body}</p>
+                      {readable.hint && (
+                        <p className="answer-hint">{readable.hint}</p>
+                      )}
+                      {readable.githubUrl && (
+                        <a href={readable.githubUrl} target="_blank" rel="noreferrer">
+                          Open exact GitHub source
+                        </a>
+                      )}
+                    </div>
+                    <details className="payload-preview">
+                      <summary>Raw JSON response</summary>
+                      <pre>
+                        <code>
+                          {latest.body !== null
+                            ? JSON.stringify(latest.body, null, 2)
+                            : latest.networkError ?? "No body"}
+                        </code>
+                      </pre>
+                    </details>
+                  </>
                 ) : (
                   <pre className="raw-json">
                     <code>

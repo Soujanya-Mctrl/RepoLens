@@ -22,6 +22,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** Demonstrate a real tree and file read, then open the exact GitHub source link for the same commit. Explain how the functions report incomplete results and provider failures.
 
+**Status.** Complete and verified — implemented in [`backend/app/services/github.py`](../backend/app/services/github.py) (`parse_repo_slug`, `resolve_default_branch_commit`, `fetch_repo_tree`, `fetch_repo_file`), exposed via `GET /api/repos/tree` and `GET /api/repos/file`, tested with mocked fixtures in [`backend/tests/test_github.py`](../backend/tests/test_github.py), and wired to Workbench presets `06`–`07`.
+
 ## Phase 2 · Let the agent choose tools
 
 **Objective.** Explain the tool-calling loop and judge whether a model chose the right tool with valid arguments.
