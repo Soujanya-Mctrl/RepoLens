@@ -4,7 +4,7 @@ RepoLens is a local AI engineering project. This first milestone connects a Vite
 
 ## Frontend views
 
-- **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 7 preset experiments (`200`, `422`, `503`, GitHub tree/file), a live **Architecture path** flow diagram, readable + raw JSON views, curl export, and session history.
+- **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `POST /api/chat/stream` (live SSE), `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 8 preset experiments (`200`, `422`, `503`, GitHub tree/file, repo Q&A with tools), adjustable **Experiment knobs** (`Temperature`, `Max turns`, `Max file lines`, `System instructions`), a live **Architecture path** flow diagram, expandable tool outputs, curl export, and session history.
 - **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
 - **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, and the V1–V6 target stack.
 
@@ -50,7 +50,8 @@ Expect HTTP `200 OK` and a JSON object with an `answer` string. The first model 
 ## Docs
 
 - [Learning Roadmap](docs/learning-roadmap.md) — V1 build phases (Phase 0–6) and follow-up experiments.
-- [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — Current SDK utilization (Phase 0 baseline) and upcoming capabilities (tools, streaming, structured outputs, guardrails, sessions, and tracing).
+- [What I Learned So Far](docs/learned-so-far.md) — Running log of concepts, failure modes, and relative file links across Phases 0–2.
+- [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — SDK primitives unlocked so far (`@function_tool`, `RunContextWrapper`, `Runner.run_streamed()`, `RunConfig`) and remaining capabilities.
 
 ## Checks
 

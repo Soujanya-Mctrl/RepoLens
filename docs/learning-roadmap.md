@@ -32,6 +32,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** Show one answer with verified source links and one answer that acknowledges missing evidence. Capture a failed or unhelpful tool choice and explain whether the likely cause was the prompt, schema, tool output, or model.
 
+**Status.** Complete and verified — `list_repo_files`, `search_repo_file`, and `read_repo_file` are exposed via `@function_tool` and `RunContextWrapper[RepoContext]` in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), wired to `POST /api/chat` and live SSE `POST /api/chat/stream` in [`backend/app/main.py`](../backend/app/main.py), tested in [`backend/tests/test_repo_agent.py`](../backend/tests/test_repo_agent.py), and surfaced with **Experiment knobs** and expandable tool outputs in [`frontend/src/features/workbench/WorkbenchPage.tsx`](../frontend/src/features/workbench/WorkbenchPage.tsx). See [`docs/learned-so-far.md`](./learned-so-far.md) for recorded lessons.
+
 ## Phase 3 · Make the app usable
 
 **Objective.** Connect UI state, streamed events, and persisted conversation history to the same agent run.

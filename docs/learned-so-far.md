@@ -1,0 +1,54 @@
+# What I Learned So Far
+
+A running engineering log of the concepts, failure modes, and architecture decisions practiced in **RepoLens**, linked to the exact files in this repository.
+
+---
+
+## Phase 0 · Full-Stack Foundation & Local Inference
+
+1. **Separating server health from model availability**
+   - `GET /api/health` returns `{"status": "healthy"}` directly from FastAPI without calling Ollama, so the frontend stays `Backend: healthy` even when `POST /api/chat` returns `503`.
+   - Files: [`backend/app/main.py`](../backend/app/main.py), [`frontend/src/components/BackendStatus.tsx`](../frontend/src/components/BackendStatus.tsx)
+
+2. **Defense-in-depth input validation (`422` gates)**
+   - Pydantic `StringConstraints(min_length=1, max_length=4000)` rejects empty or oversized messages, while `.strip()` catches whitespace-only prompts before wasting an LLM call.
+   - Files: [`backend/app/main.py`](../backend/app/main.py), [`backend/tests/test_api.py`](../backend/tests/test_api.py)
+
+3. **Observing the request path visually**
+   - Replaced Swagger UI with an interactive Workbench, live **Architecture path** SVG diagram, and dedicated `/learn` and `/architecture` routes.
+   - Files: [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/workbench/WorkbenchPage.tsx`](../frontend/src/features/workbench/WorkbenchPage.tsx), [`frontend/src/components/RequestFlowDiagram.tsx`](../frontend/src/components/RequestFlowDiagram.tsx), [`frontend/src/features/architecture/ArchitecturePage.tsx`](../frontend/src/features/architecture/ArchitecturePage.tsx)
+
+---
+
+## Phase 1 · Retrieve Repository Evidence
+
+1. **Pinning to immutable commit SHAs**
+   - Branch names move; resolving `default_branch` → `commit_sha` first ensures that `fetch_repo_tree`, `fetch_repo_file`, and `https://github.com/<owner>/<repo>/blob/<sha>/<path>` permalinks all refer to the exact same snapshot.
+   - Files: [`backend/app/services/github.py`](../backend/app/services/github.py)
+
+2. **Explicit failure boundaries & mocked unit tests**
+   - Mapped GitHub REST API edge cases to distinct domain errors and HTTP status codes: `404` (`RepoNotFoundError`), `422` (`InvalidRepoInputError`, `UnsupportedFileError` for directories/binary/oversized files), `429` (`GitHubRateLimitError`), and `502` (`GitHubUpstreamError`), plus `truncated=True` tree detection.
+   - Tested all failure paths deterministically without live network calls using `httpx.MockTransport`.
+   - Files: [`backend/app/services/github.py`](../backend/app/services/github.py), [`backend/tests/test_github.py`](../backend/tests/test_github.py), [`backend/app/config.py`](../backend/app/config.py)
+
+3. **GitHub rate limits & token reloading**
+   - Unauthenticated requests are capped at 60 req/hr; a read-only `GITHUB_TOKEN` in `backend/.env` raises this to 5,000 req/hr. Because `httpx.AsyncClient` is created in FastAPI's `lifespan`, `.env` changes require restarting `uvicorn` (e.g., via `nodemon --watch .env`).
+   - Files: [`backend/.env.example`](../backend/.env.example), [`backend/app/main.py`](../backend/app/main.py)
+
+---
+
+## Phase 2 · Let the Agent Choose Tools (+ Live SSE Streaming)
+
+1. **Typed `@function_tool` wrappers & `RunContextWrapper`**
+   - Exposed `list_repo_files`, `search_repo_file`, and `read_repo_file` as read-only tools scoped to the pinned `commit_sha` via `RepoContext`. Returning recoverable `[Tool error]` strings (instead of crashing) lets the agent adapt when a path is missing.
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/tests/test_repo_agent.py`](../backend/tests/test_repo_agent.py)
+
+2. **Context-window limits & local model tool-choice failure modes**
+   - **Ollama `4096`-token limit:** Tree listings + file reads + tool schemas easily exceed Ollama's default 4,096-token context; raising `OLLAMA_CONTEXT_LENGTH=16384` (or lowering `max_file_lines`) resolves `400` context-overflow errors.
+   - **Decorator search mismatch (`@click.command` vs `def command`):** Small models sometimes search for call-site syntax (`@click.command`) inside definition files; adding a trailing-symbol fallback in `search_repo_file` and expandable **Full tool output** in the UI makes tool behavior transparent and debuggable.
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`frontend/src/features/workbench/WorkbenchPage.tsx`](../frontend/src/features/workbench/WorkbenchPage.tsx)
+
+3. **Experiment knobs & live SSE streaming (`Runner.run_streamed()`)**
+   - Wired `Temperature` (`ModelSettings` via `RunConfig`), `Max turns` (`MaxTurnsExceeded`), `Max file lines`, and `System instructions` overrides from the Workbench into `POST /api/chat` and `POST /api/chat/stream`.
+   - Streamed `status`, `tool_call`, `tool_output`, `text_delta`, and `done` events in real time so every turn is visible as it executes.
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/app/main.py`](../backend/app/main.py), [`frontend/src/lib/api.ts`](../frontend/src/lib/api.ts)
