@@ -267,3 +267,40 @@ async def test_create_repo_agents_by_architecture_builds_all_styles(monkeypatch)
         )
         assert res.answer == "Grounded answer."
         assert res.plan == "1. Read README.md"
+
+
+@pytest.mark.anyio
+async def test_hitl_pauses_after_plan_and_resumes_with_approved_plan(monkeypatch):
+    openai_client = repo_agent.AsyncOpenAI(api_key="test", base_url="http://localhost:11434/v1")
+    agents_map = create_repo_agents_by_architecture(openai_client, "qwen3:4b-instruct")
+
+    async def fake_run(agent, message, **_kwargs):
+        if agent.name == "RepoLens-Planner":
+            return SimpleNamespace(new_items=[], final_output="1. Check pyproject.toml")
+        assert "Human-approved investigation plan:" in message
+        assert "1. Check README.md instead" in message
+        return SimpleNamespace(new_items=[], final_output="Executed approved plan.")
+
+    monkeypatch.setattr(repo_agent.Runner, "run", fake_run)
+    async with httpx.AsyncClient() as gh_client:
+        ctx = RepoContext(github_client=gh_client, owner="octo", repo="demo", commit_sha="abc")
+
+        paused = await ask_repo_agent(
+            agents_map["executor"],
+            "Explain demo",
+            ctx,
+            planner_agent=agents_map["planner"],
+            pause_after_plan=True,
+        )
+        assert paused.awaiting_approval is True
+        assert paused.plan == "1. Check pyproject.toml"
+
+        resumed = await ask_repo_agent(
+            agents_map["executor"],
+            "Explain demo",
+            ctx,
+            planner_agent=agents_map["planner"],
+            approved_plan="1. Check README.md instead",
+        )
+        assert resumed.awaiting_approval is False
+        assert resumed.answer == "Executed approved plan."

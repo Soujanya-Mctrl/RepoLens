@@ -1,4 +1,6 @@
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -100,6 +102,45 @@ class ChatResponse(BaseModel):
     awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
+
+
+class CompareRequest(BaseModel):
+    message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
+    repo: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    architectures: Annotated[list[ToolArchitecture], Field(min_length=1, max_length=5)] = [
+        "single_agent",
+        "plan_execute",
+        "agents_as_tools",
+        "handoffs",
+    ]
+    max_turns: Annotated[int, Field(ge=1, le=12)] = 6
+    temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
+    max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
+    parallel: bool = True
+
+
+class CompareResultItem(BaseModel):
+    architecture: ToolArchitecture
+    status: str
+    latency_ms: int
+    tool_call_count: int
+    citation_count: int
+    answer_chars: int
+    has_citations: bool
+    answer: str
+    plan: str | None = None
+    tool_calls: list[ToolCallTrace] = []
+    citations: list[str] = []
+    error: str | None = None
+
+
+class CompareResponse(BaseModel):
+    repo: str
+    commit_sha: str
+    parallel: bool
+    total_wall_ms: int
+    results: list[CompareResultItem]
 
 
 @app.get("/api/health")
@@ -338,3 +379,257 @@ async def repo_file(
         )
     except GitHubError as error:
         _raise_for_github_error(error)
+
+
+async def _run_compare_single(
+    arch: ToolArchitecture,
+    request: Request,
+    message: str,
+    owner: str,
+    repo_name: str,
+    pinned_sha: str,
+    payload: CompareRequest,
+) -> CompareResultItem:
+    started = time.perf_counter()
+    context = RepoContext(
+        github_client=request.app.state.github_client,
+        owner=owner,
+        repo=repo_name,
+        commit_sha=pinned_sha,
+        max_file_bytes=request.app.state.settings.github_max_file_bytes,
+        max_file_lines=payload.max_file_lines,
+    )
+    is_two_stage = arch in ("plan_execute", "hitl")
+    selected_agent = (
+        request.app.state.repo_agents["executor"]
+        if is_two_stage
+        else request.app.state.repo_agents[arch]
+    )
+    planner = request.app.state.repo_agents["planner"] if is_two_stage else None
+
+    try:
+        result = await ask_repo_agent(
+            selected_agent,
+            message,
+            context,
+            max_turns=payload.max_turns,
+            temperature=payload.temperature,
+            planner_agent=planner,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        answer = result.answer.strip()
+        return CompareResultItem(
+            architecture=arch,
+            status="ok",
+            latency_ms=elapsed_ms,
+            tool_call_count=len(result.tool_calls),
+            citation_count=len(result.citations),
+            answer_chars=len(answer),
+            has_citations=len(result.citations) > 0,
+            answer=answer,
+            plan=result.plan,
+            tool_calls=result.tool_calls,
+            citations=result.citations,
+        )
+    except (APIConnectionError, APIStatusError, GitHubError, RuntimeError, ValueError) as error:
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        return CompareResultItem(
+            architecture=arch,
+            status="error",
+            latency_ms=elapsed_ms,
+            tool_call_count=0,
+            citation_count=len(context.citations),
+            answer_chars=0,
+            has_citations=len(context.citations) > 0,
+            answer="",
+            citations=list(context.citations),
+            error=str(error),
+        )
+
+
+@app.post("/api/chat/compare")
+async def chat_compare(payload: CompareRequest, request: Request) -> CompareResponse:
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="Message must contain text.")
+
+    try:
+        owner, name = parse_repo_slug(payload.repo)
+        pinned_sha = (payload.commit or "").strip()
+        if not pinned_sha:
+            _, pinned_sha = await resolve_default_branch_commit(
+                request.app.state.github_client,
+                owner,
+                name,
+            )
+    except GitHubError as error:
+        _raise_for_github_error(error)
+
+    unique_archs: list[ToolArchitecture] = []
+    for arch in payload.architectures:
+        if arch not in unique_archs:
+            unique_archs.append(arch)
+
+    wall_start = time.perf_counter()
+    if payload.parallel:
+        results = list(
+            await asyncio.gather(
+                *[
+                    _run_compare_single(
+                        arch, request, message, owner, name, pinned_sha, payload
+                    )
+                    for arch in unique_archs
+                ]
+            )
+        )
+    else:
+        results = []
+        for arch in unique_archs:
+            results.append(
+                await _run_compare_single(
+                    arch, request, message, owner, name, pinned_sha, payload
+                )
+            )
+
+    total_wall_ms = round((time.perf_counter() - wall_start) * 1000)
+    return CompareResponse(
+        repo=f"{owner}/{name}",
+        commit_sha=pinned_sha,
+        parallel=payload.parallel,
+        total_wall_ms=total_wall_ms,
+        results=results,
+    )
+
+
+@app.post("/api/chat/compare/stream")
+async def chat_compare_stream(
+    payload: CompareRequest, request: Request
+) -> StreamingResponse:
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="Message must contain text.")
+
+    try:
+        owner, name = parse_repo_slug(payload.repo)
+        pinned_sha = (payload.commit or "").strip()
+        if not pinned_sha:
+            _, pinned_sha = await resolve_default_branch_commit(
+                request.app.state.github_client,
+                owner,
+                name,
+            )
+    except GitHubError as error:
+        _raise_for_github_error(error)
+
+    unique_archs: list[ToolArchitecture] = []
+    for arch in payload.architectures:
+        if arch not in unique_archs:
+            unique_archs.append(arch)
+
+    async def event_generator() -> AsyncIterator[str]:
+        wall_start = time.perf_counter()
+        yield _format_sse(
+            "start",
+            {
+                "repo": f"{owner}/{name}",
+                "commit_sha": pinned_sha,
+                "parallel": payload.parallel,
+                "architectures": unique_archs,
+            },
+        )
+
+        queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
+
+        async def run_one(arch: ToolArchitecture) -> None:
+            started = time.perf_counter()
+            context = RepoContext(
+                github_client=request.app.state.github_client,
+                owner=owner,
+                repo=name,
+                commit_sha=pinned_sha,
+                max_file_bytes=request.app.state.settings.github_max_file_bytes,
+                max_file_lines=payload.max_file_lines,
+            )
+            is_two_stage = arch in ("plan_execute", "hitl")
+            selected_agent = (
+                request.app.state.repo_agents["executor"]
+                if is_two_stage
+                else request.app.state.repo_agents[arch]
+            )
+            planner = (
+                request.app.state.repo_agents["planner"] if is_two_stage else None
+            )
+
+            try:
+                async for ev_name, ev_data in stream_agent_events(
+                    selected_agent,
+                    message,
+                    context=context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    planner_agent=planner,
+                    architecture=arch,
+                ):
+                    elapsed_ms = round((time.perf_counter() - started) * 1000)
+                    await queue.put(
+                        (
+                            "arch_event",
+                            {
+                                "architecture": arch,
+                                "kind": ev_name,
+                                "elapsed_ms": elapsed_ms,
+                                "payload": ev_data,
+                            },
+                        )
+                    )
+            except (
+                APIConnectionError,
+                APIStatusError,
+                GitHubError,
+                RuntimeError,
+                ValueError,
+            ) as error:
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                await queue.put(
+                    (
+                        "arch_event",
+                        {
+                            "architecture": arch,
+                            "kind": "error",
+                            "elapsed_ms": elapsed_ms,
+                            "payload": {"status": 503, "detail": str(error)},
+                        },
+                    )
+                )
+
+        async def orchestrate() -> None:
+            if payload.parallel:
+                await asyncio.gather(*(run_one(arch) for arch in unique_archs))
+            else:
+                for arch in unique_archs:
+                    await run_one(arch)
+            await queue.put(None)
+
+        task = asyncio.create_task(orchestrate())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                ev_name, ev_data = item
+                yield _format_sse(ev_name, ev_data)
+        finally:
+            if not task.done():
+                task.cancel()
+
+        total_wall_ms = round((time.perf_counter() - wall_start) * 1000)
+        yield _format_sse("compare_done", {"total_wall_ms": total_wall_ms})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

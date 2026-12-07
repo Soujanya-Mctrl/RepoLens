@@ -36,12 +36,14 @@ export type ToolArchitecture =
   | "single_agent"
   | "plan_execute"
   | "agents_as_tools"
-  | "handoffs";
+  | "handoffs"
+  | "hitl";
 
 export interface ChatOptions {
   repo?: string;
   commit?: string;
   architecture?: ToolArchitecture;
+  approved_plan?: string;
   max_turns?: number;
   temperature?: number;
   max_file_lines?: number;
@@ -64,6 +66,7 @@ export async function executeChat(
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
   if (options?.architecture) payload.architecture = options.architecture;
+  if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
@@ -261,6 +264,7 @@ export type ChatStreamEvent =
         commit_sha?: string | null;
         architecture?: ToolArchitecture;
         plan?: string | null;
+        awaiting_approval?: boolean;
         tool_calls?: Array<{ name: string; arguments: string; output_preview: string; output?: string }>;
         citations?: string[];
       };
@@ -284,6 +288,7 @@ export async function executeChatStream(
   if (options?.repo?.trim()) payload.repo = options.repo.trim();
   if (options?.commit?.trim()) payload.commit = options.commit.trim();
   if (options?.architecture) payload.architecture = options.architecture;
+  if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
@@ -393,6 +398,176 @@ export async function executeChatStream(
         ? "Request cancelled."
         : "Could not reach FastAPI at http://localhost:8000.",
       timestamp,
+    };
+  }
+}
+
+export interface CompareResultItem {
+  architecture: ToolArchitecture;
+  status: string;
+  latency_ms: number;
+  tool_call_count: number;
+  citation_count: number;
+  answer_chars: number;
+  has_citations: boolean;
+  answer: string;
+  plan?: string | null;
+  tool_calls: Array<{
+    name: string;
+    arguments: string;
+    output_preview: string;
+    output?: string;
+  }>;
+  citations: string[];
+  error?: string | null;
+}
+
+export interface CompareResponse {
+  repo: string;
+  commit_sha: string;
+  parallel: boolean;
+  total_wall_ms: number;
+  results: CompareResultItem[];
+}
+
+export async function executeCompare(
+  params: {
+    message: string;
+    repo: string;
+    commit?: string;
+    architectures: ToolArchitecture[];
+    max_turns: number;
+    temperature: number;
+    max_file_lines: number;
+    parallel: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: CompareResponse } | { ok: false; status: number | null; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/chat/compare`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+      signal,
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status} ${response.statusText}`;
+      try {
+        const err = await response.json();
+        if (err?.detail) detail = String(err.detail);
+      } catch {
+        // ignore
+      }
+      return { ok: false, status: response.status, detail };
+    }
+    const data = (await response.json()) as CompareResponse;
+    return { ok: true, data };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      ok: false,
+      status: null,
+      detail: isAbort
+        ? "Comparison cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
+    };
+  }
+}
+
+export type CompareStreamEvent =
+  | {
+      event: "start";
+      data: {
+        repo: string;
+        commit_sha: string;
+        parallel: boolean;
+        architectures: ToolArchitecture[];
+      };
+    }
+  | {
+      event: "arch_event";
+      data: {
+        architecture: ToolArchitecture;
+        kind: "status" | "plan" | "tool_call" | "tool_output" | "text_delta" | "done" | "error";
+        elapsed_ms: number;
+        payload: Record<string, unknown>;
+      };
+    }
+  | { event: "compare_done"; data: { total_wall_ms: number } };
+
+export async function executeCompareStream(
+  params: {
+    message: string;
+    repo: string;
+    commit?: string;
+    architectures: ToolArchitecture[];
+    max_turns: number;
+    temperature: number;
+    max_file_lines: number;
+    parallel: boolean;
+  },
+  onEvent: (ev: CompareStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/chat/compare/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      let detail = `HTTP ${response.status} ${response.statusText}`;
+      try {
+        const err = await response.json();
+        if (err?.detail) detail = String(err.detail);
+      } catch {
+        // ignore
+      }
+      return { ok: false, detail };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() ?? "";
+
+      for (const chunk of chunks) {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        try {
+          const parsed = JSON.parse(dataLines.join("\n"));
+          onEvent({ event: eventName, data: parsed } as CompareStreamEvent);
+        } catch {
+          // Ignore malformed SSE chunk
+        }
+      }
+    }
+
+    return { ok: true };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      ok: false,
+      detail: isAbort
+        ? "Comparison cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
     };
   }
 }

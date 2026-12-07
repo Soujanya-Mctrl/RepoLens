@@ -126,6 +126,7 @@ interface ReadableExplanation {
   hint?: string;
   githubUrl?: string;
   plan?: string;
+  awaitingApproval?: boolean;
   toolCalls?: ToolCallTrace[];
   citations?: string[];
 }
@@ -199,11 +200,13 @@ function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
       answer?: unknown;
       commit_sha?: unknown;
       plan?: unknown;
+      awaiting_approval?: unknown;
       tool_calls?: unknown;
       citations?: unknown;
     };
     if (typeof data.answer === "string") {
       const plan = typeof data.plan === "string" && data.plan.trim() ? data.plan.trim() : undefined;
+      const awaitingApproval = Boolean(data.awaiting_approval);
       const toolCalls = Array.isArray(data.tool_calls)
         ? (data.tool_calls as ToolCallTrace[])
         : [];
@@ -215,10 +218,11 @@ function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
           ? `Pinned commit: ${data.commit_sha.slice(0, 10)} · ${toolCalls.length} tool call(s)`
           : undefined;
       return {
-        headline: "Agent answer",
+        headline: awaitingApproval ? "Human approval required" : "Agent answer",
         body: data.answer,
         hint: shaHint,
         plan,
+        awaitingApproval,
         toolCalls,
         citations,
       };
@@ -304,6 +308,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [streamLive, setStreamLive] = useState<boolean>(true);
   const [liveAnswer, setLiveAnswer] = useState<string>("");
   const [livePlan, setLivePlan] = useState<string>("");
+  const [draftApprovedPlan, setDraftApprovedPlan] = useState<string>("");
   const [liveTools, setLiveTools] = useState<
     Array<{ index: number; name: string; arguments: string; output_preview?: string; output?: string }>
   >([]);
@@ -343,7 +348,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     setCustomInstructions("");
   }
 
-  async function runRequest() {
+  async function runRequest(approvedPlanOverride?: string) {
     if (isSending) return;
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -419,6 +424,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
           architecture: mode === "repo-chat" ? architecture : undefined,
+          approved_plan: mode === "repo-chat" ? approvedPlanOverride : undefined,
           max_turns: maxTurns,
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
@@ -434,6 +440,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
           architecture: mode === "repo-chat" ? architecture : undefined,
+          approved_plan: mode === "repo-chat" ? approvedPlanOverride : undefined,
           max_turns: maxTurns,
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
@@ -448,6 +455,17 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     }
     setIsSending(false);
     setLatest(result);
+    if (
+      result.ok &&
+      typeof result.body === "object" &&
+      result.body !== null &&
+      "awaiting_approval" in result.body &&
+      (result.body as { awaiting_approval?: unknown }).awaiting_approval &&
+      "plan" in result.body &&
+      typeof (result.body as { plan?: unknown }).plan === "string"
+    ) {
+      setDraftApprovedPlan((result.body as { plan: string }).plan);
+    }
     setHistory((prev) => [result, ...prev].slice(0, 12));
   }
 
@@ -757,6 +775,9 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                           <option value="handoffs">
                             Router + Specialist Handoffs
                           </option>
+                          <option value="hitl">
+                            Human-in-the-Loop (Planner -&gt; Human Gate -&gt; Executor)
+                          </option>
                         </select>
                       </label>
 
@@ -1019,11 +1040,40 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                       )}
                     </div>
 
-                    {readable.plan && (
+                    {readable.awaitingApproval ? (
                       <div className="trace-panel">
-                        <h3>Investigation plan (Stage 1: Planner)</h3>
-                        <p className="answer-body">{readable.plan}</p>
+                        <h3>Approve or edit plan before execution</h3>
+                        <textarea
+                          className="instructions-input"
+                          rows={5}
+                          value={draftApprovedPlan}
+                          onChange={(e) => setDraftApprovedPlan(e.target.value)}
+                        />
+                        <div className="composer-actions">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={!draftApprovedPlan.trim()}
+                            onClick={() => void runRequest(draftApprovedPlan)}
+                          >
+                            Approve &amp; Execute Plan
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => setLatest(null)}
+                          >
+                            Reject / Cancel
+                          </button>
+                        </div>
                       </div>
+                    ) : (
+                      readable.plan && (
+                        <div className="trace-panel">
+                          <h3>Investigation plan (Stage 1: Planner)</h3>
+                          <p className="answer-body">{readable.plan}</p>
+                        </div>
+                      )
                     )}
 
                     {readable.toolCalls && readable.toolCalls.length > 0 && (

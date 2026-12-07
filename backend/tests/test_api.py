@@ -223,3 +223,84 @@ def test_chat_stream_emits_sse_events(client, monkeypatch):
     assert "event: text_delta" in text
     assert "event: done" in text
     assert "Click is a CLI library." in text
+
+
+def test_chat_compare_runs_multiple_architectures(client, monkeypatch):
+    async def fake_resolve(_client, owner, repo):
+        assert (owner, repo) == ("pallets", "click")
+        return "main", "pin999"
+
+    async def fake_ask_repo(agent, _message, context, **_kwargs):
+        return AgentRunResult(
+            answer=f"Answered by {agent.name}",
+            commit_sha=context.commit_sha,
+            tool_calls=[
+                ToolCallTrace(
+                    name="read_repo_file",
+                    arguments='{"path":"pyproject.toml"}',
+                    output_preview="1: [project]",
+                )
+            ],
+            citations=["https://github.com/pallets/click/blob/pin999/pyproject.toml"],
+        )
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+    monkeypatch.setattr(main, "ask_repo_agent", fake_ask_repo)
+
+    response = client.post(
+        "/api/chat/compare",
+        json={
+            "message": "What build backend is used?",
+            "repo": "pallets/click",
+            "architectures": ["single_agent", "plan_execute"],
+            "parallel": True,
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["commit_sha"] == "pin999"
+    assert body["parallel"] is True
+    assert len(body["results"]) == 2
+    assert body["results"][0]["architecture"] == "single_agent"
+    assert body["results"][1]["architecture"] == "plan_execute"
+    assert body["results"][0]["citation_count"] == 1
+
+
+def test_chat_compare_stream_emits_start_arch_events_and_done(client, monkeypatch):
+    async def fake_resolve(_client, owner, repo):
+        assert (owner, repo) == ("pallets", "click")
+        return "main", "pin999"
+
+    async def fake_stream(agent, _message, *, architecture="single_agent", **_kwargs):
+        yield ("status", {"stage": "running_agent", "agent": agent.name})
+        yield ("text_delta", {"delta": f"Hi from {architecture}"})
+        yield (
+            "done",
+            {
+                "answer": f"Hi from {architecture}",
+                "commit_sha": "pin999",
+                "architecture": architecture,
+                "tool_calls": [],
+                "citations": [],
+            },
+        )
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+    monkeypatch.setattr(main, "stream_agent_events", fake_stream)
+
+    response = client.post(
+        "/api/chat/compare/stream",
+        json={
+            "message": "Explain",
+            "repo": "pallets/click",
+            "architectures": ["single_agent", "handoffs"],
+            "parallel": True,
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: start" in response.text
+    assert "event: arch_event" in response.text
+    assert "event: compare_done" in response.text
+    assert "Hi from single_agent" in response.text
+    assert "Hi from handoffs" in response.text

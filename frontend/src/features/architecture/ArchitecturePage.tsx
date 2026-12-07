@@ -178,6 +178,14 @@ const diagrams: DiagramSpec[] = [
         failureMode:
           "Tailors instructions per task type, though an extra routing step can fail if the router answers directly.",
       },
+      {
+        id: "arch-hitl",
+        label: "hitl",
+        location: "Planner -> Human Gate -> Executor",
+        role: "Planner proposes a plan and pauses (awaiting_approval=true) until the human approves or edits it.",
+        failureMode:
+          "Adds a human latency step, but prevents wasted tool calls or wrong-file exploration before execution.",
+      },
     ],
   },
 ];
@@ -649,34 +657,40 @@ export function ArchitecturePage() {
 
               {diagram.id === "tool-architectures" && (
                 <svg
-                  viewBox="0 0 760 250"
+                  viewBox="0 0 760 296"
                   role="img"
-                  aria-label="Four selectable tool-calling architectures: single_agent, plan_execute, agents_as_tools, handoffs"
+                  aria-label="Five selectable tool-calling architectures: single_agent, plan_execute, agents_as_tools, handoffs, hitl"
                 >
                   {[
                     {
                       id: "arch-single",
-                      y: 14,
+                      y: 12,
                       title: "1. single_agent",
                       flow: "Agent -> [list, search, read]",
                     },
                     {
                       id: "arch-plan",
-                      y: 72,
+                      y: 68,
                       title: "2. plan_execute",
                       flow: "Planner (list) -> Executor (search, read)",
                     },
                     {
                       id: "arch-tools",
-                      y: 130,
+                      y: 124,
                       title: "3. agents_as_tools",
                       flow: "Coordinator -> Navigator / Reader (as_tool)",
                     },
                     {
                       id: "arch-handoffs",
-                      y: 188,
+                      y: 180,
                       title: "4. handoffs",
                       flow: "Router -> Overview or Symbol Specialist",
+                    },
+                    {
+                      id: "arch-hitl",
+                      y: 236,
+                      title: "5. hitl",
+                      flow: "Planner -> Human Gate (Approve/Edit) -> Executor",
                     },
                   ].map((row) => {
                     const selected = activeNode.id === row.id;

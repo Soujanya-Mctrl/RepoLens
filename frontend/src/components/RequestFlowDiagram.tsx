@@ -169,11 +169,18 @@ function getRepoChatState(
     (latest.endpoint === "/api/chat" || latest.endpoint === "/api/chat/stream");
   const status = matches ? latest.status : null;
   const networkError = matches ? Boolean(latest.networkError) : false;
+  const awaitingApproval =
+    matches &&
+    typeof latest.body === "object" &&
+    latest.body !== null &&
+    "awaiting_approval" in latest.body &&
+    Boolean((latest.body as { awaiting_approval?: unknown }).awaiting_approval);
 
   let entryTone: NodeTone = isSending || status === 200 ? "ok" : "idle";
   let primaryTone: NodeTone = "idle";
   let secondaryTone: NodeTone = "idle";
   let toolsTone: NodeTone = "idle";
+  let gateTone: NodeTone = "idle";
   let caption = "";
 
   if (architecture === "single_agent") {
@@ -185,6 +192,9 @@ function getRepoChatState(
   } else if (architecture === "agents_as_tools") {
     caption =
       "Coordinator stays in control and invokes RepoNavigator and CodeReader as nested sub-agent tools.";
+  } else if (architecture === "hitl") {
+    caption =
+      "Human-in-the-Loop: Planner proposes a plan and pauses at the Human Gate until you approve or edit it.";
   } else {
     caption =
       "Router classifies the question and hands off control to either RepoOverviewSpecialist or SymbolLookupSpecialist.";
@@ -194,6 +204,7 @@ function getRepoChatState(
     primaryTone = "active";
     secondaryTone = "active";
     toolsTone = "active";
+    gateTone = "ok";
     caption = activeAgent
       ? `Running ${activeAgent} (${architecture}) — streaming tool calls & tokens...`
       : `Running ${architecture} — multi-turn tool loop in progress...`;
@@ -202,28 +213,39 @@ function getRepoChatState(
     primaryTone = "dim";
     secondaryTone = "dim";
     toolsTone = "dim";
+    gateTone = "dim";
     caption = "Network error — FastAPI at :8000 is unreachable.";
   } else if (status === 422 || status === 404 || status === 429) {
     entryTone = "warn";
     primaryTone = "dim";
     secondaryTone = "dim";
     toolsTone = "dim";
+    gateTone = "dim";
     caption = `Stopped at FastAPI (${status}) before launching ${architecture}.`;
   } else if (status === 503) {
     entryTone = "ok";
     primaryTone = "error";
     secondaryTone = "error";
     toolsTone = "dim";
+    gateTone = "dim";
     caption = "Stopped at Ollama (503) — FastAPI is healthy, but local inference is unavailable.";
+  } else if (awaitingApproval) {
+    entryTone = "ok";
+    primaryTone = "ok";
+    gateTone = "warn";
+    secondaryTone = "dim";
+    toolsTone = "dim";
+    caption = "Paused at Human Gate — review or edit the plan below, then click Approve & Execute.";
   } else if (status === 200) {
     entryTone = "ok";
     primaryTone = "ok";
     secondaryTone = "ok";
     toolsTone = "ok";
+    gateTone = "ok";
     caption = `200 OK — ${architecture} completed and returned a grounded answer.`;
   }
 
-  return { entryTone, primaryTone, secondaryTone, toolsTone, caption };
+  return { entryTone, primaryTone, secondaryTone, toolsTone, gateTone, caption };
 }
 
 function SvgBox({
@@ -265,7 +287,7 @@ export function RequestFlowDiagram({
   onOpenArchitecture,
 }: RequestFlowDiagramProps) {
   if (mode === "repo-chat") {
-    const { entryTone, primaryTone, secondaryTone, toolsTone, caption } =
+    const { entryTone, primaryTone, secondaryTone, toolsTone, gateTone, caption } =
       getRepoChatState(architecture, activeAgent, isSending, latest);
 
     const overviewTone: NodeTone =
@@ -407,6 +429,25 @@ export function RequestFlowDiagram({
                 <SvgBox x={202} y={72} w={162} h={76} title="Router" sub="Triage (no tools)" tone={primaryTone} />
                 <SvgBox x={448} y={20} w={292} h={68} title="RepoOverviewSpecialist" sub="list_repo_files + read_repo_file" tone={overviewTone} />
                 <SvgBox x={448} y={132} w={292} h={68} title="SymbolLookupSpecialist" sub="list + search + read_repo_file" tone={symbolTone} />
+              </>
+            )}
+
+            {architecture === "hitl" && (
+              <>
+                <line x1="148" y1="56" x2="198" y2="56" stroke="#c6ff4a" strokeWidth="1.5" markerEnd="url(#flow-arrow)" />
+                <line x1="398" y1="56" x2="480" y2="56" stroke="#c6ff4a" strokeWidth="1.5" markerEnd="url(#flow-arrow)" />
+                <path d="M 596 92 L 596 116 L 310 116 L 310 138" fill="none" stroke="#c6ff4a" strokeDasharray="4 4" strokeWidth="1.5" markerEnd="url(#flow-arrow)" />
+                <line x1="418" y1="174" x2="496" y2="174" stroke="#c6ff4a" strokeWidth="1.5" markerEnd="url(#flow-arrow)" />
+
+                <text x="454" y="110" textAnchor="middle" className="svg-caption">
+                  approve / edit plan
+                </text>
+
+                <SvgBox x={16} y={22} w={130} h={68} title="FastAPI" sub="Pin commit" tone={entryTone} />
+                <SvgBox x={202} y={20} w={194} h={70} title="1. Planner" sub="list_repo_files" tone={primaryTone} />
+                <SvgBox x={484} y={20} w={256} h={70} title="Human Gate" sub="Pause: Approve or Edit" tone={gateTone} />
+                <SvgBox x={202} y={140} w={214} h={68} title="2. Executor" sub="search + read" tone={secondaryTone} />
+                <SvgBox x={500} y={140} w={240} h={68} title="Cited Answer" sub="Grounded response" tone={toolsTone} />
               </>
             )}
           </svg>
