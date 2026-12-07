@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RequestFlowDiagram } from "../../components/RequestFlowDiagram";
+import { RequestFlowDiagram, type WorkbenchMode } from "../../components/RequestFlowDiagram";
 import {
   type ApiExchange,
   apiOrigin,
@@ -14,7 +14,7 @@ interface PresetExperiment {
   expected: string;
   pipeline: string;
   description: string;
-  mode: "chat" | "health" | "repo-tree" | "repo-file";
+  mode: WorkbenchMode;
   message: string;
 }
 
@@ -90,6 +90,16 @@ const presets: PresetExperiment[] = [
     mode: "repo-file",
     message: "",
   },
+  {
+    id: "repo-chat",
+    title: "Ask about a GitHub repo",
+    expected: "Phase 2 · Tools · 200",
+    pipeline: "Browser -> FastAPI (pin commit) -> Agents SDK (list_repo_files + read_repo_file) -> Ollama",
+    description:
+      "Phase 2: Lets the agent choose read-only GitHub tools, inspect files, and cite pinned source links.",
+    mode: "repo-chat",
+    message: "What build backend and Python version does pyproject.toml specify?",
+  },
 ];
 
 type ResponseView = "readable" | "raw";
@@ -100,11 +110,19 @@ function getStatusTone(exchange: ApiExchange): "ok" | "warn" | "error" {
   return "error";
 }
 
+interface ToolCallTrace {
+  name: string;
+  arguments: string;
+  output_preview: string;
+}
+
 interface ReadableExplanation {
   headline: string;
   body: string;
   hint?: string;
   githubUrl?: string;
+  toolCalls?: ToolCallTrace[];
+  citations?: string[];
 }
 
 function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
@@ -172,11 +190,29 @@ function getReadableExplanation(exchange: ApiExchange): ReadableExplanation {
   }
 
   if (exchange.ok && typeof exchange.body === "object" && exchange.body !== null) {
-    const answer = (exchange.body as { answer?: unknown }).answer;
-    if (typeof answer === "string") {
+    const data = exchange.body as {
+      answer?: unknown;
+      commit_sha?: unknown;
+      tool_calls?: unknown;
+      citations?: unknown;
+    };
+    if (typeof data.answer === "string") {
+      const toolCalls = Array.isArray(data.tool_calls)
+        ? (data.tool_calls as ToolCallTrace[])
+        : [];
+      const citations = Array.isArray(data.citations)
+        ? data.citations.filter((c): c is string => typeof c === "string")
+        : [];
+      const shaHint =
+        typeof data.commit_sha === "string" && data.commit_sha
+          ? `Pinned commit: ${data.commit_sha.slice(0, 10)} · ${toolCalls.length} tool call(s)`
+          : undefined;
       return {
         headline: "Agent answer",
-        body: answer,
+        body: data.answer,
+        hint: shaHint,
+        toolCalls,
+        citations,
       };
     }
   }
@@ -252,6 +288,10 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [repoSlug, setRepoSlug] = useState<string>("pallets/click");
   const [filePath, setFilePath] = useState<string>("README.md");
   const [commitSha, setCommitSha] = useState<string>("");
+  const [maxTurns, setMaxTurns] = useState<number>(6);
+  const [temperature, setTemperature] = useState<number>(0.2);
+  const [maxFileLines, setMaxFileLines] = useState<number>(200);
+  const [customInstructions, setCustomInstructions] = useState<string>("");
   const [isSending, setIsSending] = useState(false);
   const [latest, setLatest] = useState<ApiExchange | null>(null);
   const [history, setHistory] = useState<ApiExchange[]>([]);
@@ -260,9 +300,9 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const abortRef = useRef<AbortController | null>(null);
 
   const activePreset = presets.find((p) => p.id === selectedPresetId) ?? null;
-  const mode = activePreset?.mode ?? "chat";
-  const isHealthMode = mode === "health";
-  const isRepoMode = mode === "repo-tree" || mode === "repo-file";
+  const mode: WorkbenchMode = activePreset?.mode ?? "chat";
+  const isChatLike = mode === "chat" || mode === "repo-chat";
+  const isRepoMode = mode === "repo-tree" || mode === "repo-file" || mode === "repo-chat";
 
   useEffect(() => {
     return () => {
@@ -272,9 +312,16 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
 
   function selectPreset(preset: PresetExperiment) {
     setSelectedPresetId(preset.id);
-    if (preset.mode === "chat") {
+    if (preset.mode === "chat" || preset.mode === "repo-chat") {
       setMessage(preset.message);
     }
+  }
+
+  function resetKnobs() {
+    setMaxTurns(6);
+    setTemperature(0.2);
+    setMaxFileLines(200);
+    setCustomInstructions("");
   }
 
   async function runRequest() {
@@ -309,7 +356,18 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
         controller.signal,
       );
     } else {
-      result = await executeChat(message, controller.signal);
+      result = await executeChat(
+        message,
+        {
+          repo: mode === "repo-chat" ? repoSlug : undefined,
+          commit: mode === "repo-chat" ? commitSha : undefined,
+          max_turns: maxTurns,
+          temperature,
+          max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
+          instructions: customInstructions || undefined,
+        },
+        controller.signal,
+      );
     }
 
     if (abortRef.current === controller) {
@@ -337,8 +395,21 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
       if (commitSha.trim()) q.set("commit", commitSha.trim());
       command = `curl -i "${apiOrigin}/api/repos/file?${q.toString()}"`;
     } else {
+      const bodyObj: Record<string, unknown> = {
+        message,
+        temperature,
+        max_turns: maxTurns,
+      };
+      if (mode === "repo-chat") {
+        bodyObj.repo = repoSlug.trim();
+        if (commitSha.trim()) bodyObj.commit = commitSha.trim();
+        bodyObj.max_file_lines = maxFileLines;
+      }
+      if (customInstructions.trim()) {
+        bodyObj.instructions = customInstructions.trim();
+      }
       command = `curl -i -X POST ${apiOrigin}/api/chat -H "Content-Type: application/json" -d ${JSON.stringify(
-        JSON.stringify({ message }),
+        JSON.stringify(bodyObj),
       )}`;
     }
     void navigator.clipboard?.writeText(command).then(() => {
@@ -347,12 +418,25 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     });
   }
 
-  const trimmedEmpty = mode === "chat" && message.trim().length === 0;
-  const overLimit = mode === "chat" && message.length > 4000;
-  const payloadPreview =
-    message.length > 240
-      ? JSON.stringify({ message: `${message.slice(0, 120)}... (${message.length} chars)` }, null, 2)
-      : JSON.stringify({ message }, null, 2);
+  const trimmedEmpty = isChatLike && message.trim().length === 0;
+  const overLimit = isChatLike && message.length > 4000;
+  const previewPayload: Record<string, unknown> = {
+    message:
+      message.length > 240
+        ? `${message.slice(0, 120)}... (${message.length} chars)`
+        : message,
+    temperature,
+    max_turns: maxTurns,
+  };
+  if (mode === "repo-chat") {
+    previewPayload.repo = repoSlug.trim();
+    if (commitSha.trim()) previewPayload.commit = commitSha.trim();
+    previewPayload.max_file_lines = maxFileLines;
+  }
+  if (customInstructions.trim()) {
+    previewPayload.instructions = customInstructions.trim();
+  }
+  const payloadPreview = JSON.stringify(previewPayload, null, 2);
 
   const readable = latest ? getReadableExplanation(latest) : null;
 
@@ -498,10 +582,12 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
               </div>
             )}
 
-            {mode === "chat" && (
+            {isChatLike && (
               <div className="composer-field">
                 <div className="composer-meta">
-                  <label htmlFor="prompt-input">Message</label>
+                  <label htmlFor="prompt-input">
+                    {mode === "repo-chat" ? "Question about this repository" : "Message"}
+                  </label>
                   <span
                     className={
                       overLimit || trimmedEmpty ? "char-count warn" : "char-count"
@@ -517,7 +603,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                   placeholder="Ask RepoLens a question, or test empty / >4000 char inputs..."
                   onChange={(event) => {
                     setMessage(event.target.value);
-                    if (selectedPresetId !== "custom") {
+                    if (selectedPresetId !== "custom" && mode !== "repo-chat") {
                       setSelectedPresetId("custom");
                     }
                   }}
@@ -535,6 +621,75 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                       : "Message exceeds 4000 characters — sending it will trigger HTTP 422 from Pydantic."}
                   </p>
                 )}
+              </div>
+            )}
+
+            {isChatLike && (
+              <div className="knobs-panel" aria-label="Experiment knobs">
+                <div className="knobs-header">
+                  <h3>Experiment knobs</h3>
+                  <button type="button" className="knobs-reset" onClick={resetKnobs}>
+                    Reset defaults
+                  </button>
+                </div>
+                <div className="knobs-grid">
+                  <label className="knob-item">
+                    <span>
+                      Temperature <strong>{temperature.toFixed(1)}</strong>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      value={temperature}
+                      onChange={(e) => setTemperature(Number(e.target.value))}
+                    />
+                  </label>
+
+                  {mode === "repo-chat" && (
+                    <>
+                      <label className="knob-item">
+                        <span>
+                          Max turns <strong>{maxTurns}</strong>
+                        </span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={12}
+                          step={1}
+                          value={maxTurns}
+                          onChange={(e) => setMaxTurns(Number(e.target.value))}
+                        />
+                      </label>
+
+                      <label className="knob-item">
+                        <span>
+                          Max file lines <strong>{maxFileLines}</strong>
+                        </span>
+                        <input
+                          type="range"
+                          min={50}
+                          max={400}
+                          step={50}
+                          value={maxFileLines}
+                          onChange={(e) => setMaxFileLines(Number(e.target.value))}
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+
+                <details className="payload-preview">
+                  <summary>System instructions override (optional)</summary>
+                  <textarea
+                    className="instructions-input"
+                    rows={2}
+                    value={customInstructions}
+                    onChange={(e) => setCustomInstructions(e.target.value)}
+                    placeholder="Leave blank to use default RepoLens instructions..."
+                  />
+                </details>
               </div>
             )}
 
@@ -562,13 +717,13 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                 </button>
               )}
 
-              {mode === "chat" && (
+              {isChatLike && (
                 <button
                   className="btn-secondary"
                   type="button"
                   disabled={isSending}
                   onClick={() => {
-                    setSelectedPresetId("custom");
+                    if (mode !== "repo-chat") setSelectedPresetId("custom");
                     setMessage("");
                   }}
                 >
@@ -584,12 +739,12 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                 {copiedCurl ? "Copied curl" : "Copy curl"}
               </button>
 
-              {mode === "chat" && (
+              {isChatLike && (
                 <span className="shortcut-hint">Ctrl+Enter to send</span>
               )}
             </div>
 
-            {mode === "chat" && (
+            {isChatLike && (
               <details className="payload-preview">
                 <summary>Request JSON body</summary>
                 <pre>
@@ -688,6 +843,40 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                         </a>
                       )}
                     </div>
+
+                    {readable.toolCalls && readable.toolCalls.length > 0 && (
+                      <div className="trace-panel">
+                        <h3>Ordered tool calls ({readable.toolCalls.length})</h3>
+                        <ol className="trace-list">
+                          {readable.toolCalls.map((call, index) => (
+                            <li key={`${call.name}-${index}`}>
+                              <div className="trace-top">
+                                <strong>{index + 1}. {call.name}</strong>
+                                <code>{call.arguments || "{}"}</code>
+                              </div>
+                              {call.output_preview && (
+                                <p className="trace-preview">{call.output_preview}</p>
+                              )}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+
+                    {readable.citations && readable.citations.length > 0 && (
+                      <div className="trace-panel">
+                        <h3>Verified sources ({readable.citations.length})</h3>
+                        <ul className="citation-list">
+                          {readable.citations.map((url) => (
+                            <li key={url}>
+                              <a href={url} target="_blank" rel="noreferrer">
+                                {url.replace("https://github.com/", "")}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <details className="payload-preview">
                       <summary>Raw JSON response</summary>
                       <pre>

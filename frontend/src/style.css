@@ -964,3 +964,134 @@ a {
   font-size: 0.85rem;
   color: var(--muted);
 }
+
+/* Experiment knobs & Phase 2 tool traces */
+.knobs-panel {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--rule);
+  background: #0b0c0a;
+}
+
+.knobs-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.knobs-header h3 {
+  font-size: 0.875rem;
+  color: var(--signal);
+}
+
+.knobs-reset {
+  background: transparent;
+  border: 1px solid var(--rule);
+  padding: 0.2rem 0.55rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.knobs-reset:hover {
+  border-color: var(--signal);
+  color: #eff0e9;
+}
+
+.knobs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.85rem 1.15rem;
+}
+
+.knob-item {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.knob-item span {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.knob-item strong {
+  color: #eff0e9;
+}
+
+.knob-item input[type="range"] {
+  width: 100%;
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+
+.instructions-input {
+  width: 100%;
+  margin-top: 0.55rem;
+  padding: 0.65rem 0.8rem;
+  font: inherit;
+  font-size: 0.825rem;
+  color: #eff0e9;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  resize: vertical;
+}
+
+.trace-panel {
+  margin-top: 0.9rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--rule);
+  background: #0b0c0a;
+}
+
+.trace-panel h3 {
+  font-size: 0.875rem;
+  color: var(--signal);
+  margin-bottom: 0.55rem;
+}
+
+.trace-list,
+.citation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.6rem;
+  font-size: 0.825rem;
+}
+
+.trace-list li {
+  border-top: 1px solid var(--rule);
+  padding-top: 0.55rem;
+}
+
+.trace-list li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.trace-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  align-items: baseline;
+}
+
+.trace-top code {
+  color: var(--signal);
+  overflow-wrap: anywhere;
+}
+
+.trace-preview {
+  margin-top: 0.25rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.citation-list a {
+  overflow-wrap: anywhere;
+}

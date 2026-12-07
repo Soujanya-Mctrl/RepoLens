@@ -1,6 +1,6 @@
 import { type ApiExchange } from "../lib/api";
 
-export type WorkbenchMode = "chat" | "health" | "repo-tree" | "repo-file";
+export type WorkbenchMode = "chat" | "health" | "repo-tree" | "repo-file" | "repo-chat";
 
 interface RequestFlowDiagramProps {
   mode: WorkbenchMode;
@@ -25,7 +25,7 @@ function getNodesForMode(
 ): { nodes: FlowNode[]; caption: string } {
   const matchesMode =
     latest !== null &&
-    ((mode === "chat" && latest.endpoint === "/api/chat") ||
+    (((mode === "chat" || mode === "repo-chat") && latest.endpoint === "/api/chat") ||
       (mode === "health" && latest.endpoint === "/api/health") ||
       (mode === "repo-tree" && latest.endpoint === "/api/repos/tree") ||
       (mode === "repo-file" && latest.endpoint === "/api/repos/file"));
@@ -107,6 +107,51 @@ function getNodesForMode(
         { id: "browser", title: "Browser", sub: "Vite :5173", tone: isSending || status === 200 ? "ok" : "idle" },
         { id: "fastapi", title: "FastAPI", sub: endpointLabel, tone: fastapiTone },
         { id: "github", title: "GitHub REST", sub: "Pinned commit", tone: githubTone },
+      ],
+      caption,
+    };
+  }
+
+  if (mode === "repo-chat") {
+    let fastapiTone: NodeTone = "idle";
+    let sdkTone: NodeTone = "idle";
+    let backendTone: NodeTone = "idle";
+    let caption =
+      "Agent chooses list_repo_files / read_repo_file against the pinned commit and synthesizes a cited answer.";
+
+    if (isSending) {
+      fastapiTone = "ok";
+      sdkTone = "active";
+      backendTone = "active";
+      caption = "Multi-turn agent loop running — Qwen3 is calling GitHub tools and reasoning...";
+    } else if (networkError) {
+      fastapiTone = "error";
+      sdkTone = "dim";
+      backendTone = "dim";
+      caption = "Network error — FastAPI at :8000 is unreachable.";
+    } else if (status === 422 || status === 404 || status === 429) {
+      fastapiTone = "warn";
+      sdkTone = "dim";
+      backendTone = "dim";
+      caption = `Stopped at FastAPI (${status}) before launching the tool-calling agent.`;
+    } else if (status === 503) {
+      fastapiTone = "ok";
+      sdkTone = "ok";
+      backendTone = "error";
+      caption = "Stopped at Ollama (503) — FastAPI is healthy, but local inference is unavailable.";
+    } else if (status === 200) {
+      fastapiTone = "ok";
+      sdkTone = "ok";
+      backendTone = "ok";
+      caption = "200 OK — agent completed tool calls and returned a grounded answer.";
+    }
+
+    return {
+      nodes: [
+        { id: "browser", title: "Browser", sub: "Vite :5173", tone: isSending || status === 200 ? "ok" : "idle" },
+        { id: "fastapi", title: "FastAPI", sub: "Pin commit", tone: fastapiTone },
+        { id: "sdk", title: "Agents SDK", sub: "Tool loop", tone: sdkTone },
+        { id: "backend", title: "Ollama + GH", sub: "Qwen3 + Files", tone: backendTone },
       ],
       caption,
     };

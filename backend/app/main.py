@@ -6,9 +6,16 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
-from app.agents.repo_agent import ask_agent, create_agent
+from app.agents.repo_agent import (
+    RepoContext,
+    ToolCallTrace,
+    ask_agent,
+    ask_repo_agent,
+    create_agent,
+    create_repo_agent,
+)
 from app.config import Settings
 from app.services.github import (
     GitHubError,
@@ -22,6 +29,7 @@ from app.services.github import (
     fetch_repo_file,
     fetch_repo_tree,
     parse_repo_slug,
+    resolve_default_branch_commit,
 )
 
 
@@ -53,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ) as github_client,
     ):
         app.state.repo_agent = create_agent(client, settings.llm_model)
+        app.state.repo_tools_agent = create_repo_agent(client, settings.llm_model)
         app.state.github_client = github_client
         yield
 
@@ -68,10 +77,19 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
+    repo: Annotated[str | None, StringConstraints(max_length=200)] = None
+    commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    max_turns: Annotated[int, Field(ge=1, le=12)] = 6
+    temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
+    max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
+    instructions: Annotated[str | None, StringConstraints(max_length=2000)] = None
 
 
 class ChatResponse(BaseModel):
     answer: str
+    commit_sha: str | None = None
+    tool_calls: list[ToolCallTrace] = []
+    citations: list[str] = []
 
 
 @app.get("/api/health")
@@ -85,8 +103,66 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     if not message:
         raise HTTPException(status_code=422, detail="Message must contain text.")
 
+    repo_slug = (payload.repo or "").strip()
+    if repo_slug:
+        try:
+            owner, name = parse_repo_slug(repo_slug)
+            pinned_sha = (payload.commit or "").strip()
+            if not pinned_sha:
+                _, pinned_sha = await resolve_default_branch_commit(
+                    request.app.state.github_client,
+                    owner,
+                    name,
+                )
+        except GitHubError as error:
+            _raise_for_github_error(error)
+
+        context = RepoContext(
+            github_client=request.app.state.github_client,
+            owner=owner,
+            repo=name,
+            commit_sha=pinned_sha,
+            max_file_bytes=request.app.state.settings.github_max_file_bytes,
+            max_file_lines=payload.max_file_lines,
+        )
+        try:
+            result = await ask_repo_agent(
+                request.app.state.repo_tools_agent,
+                message,
+                context,
+                max_turns=payload.max_turns,
+                temperature=payload.temperature,
+                instructions=payload.instructions,
+            )
+        except (APIConnectionError, APIStatusError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Local inference unavailable. Check that Ollama is running and the configured model is installed.",
+            ) from error
+
+        if not result.answer.strip():
+            raise HTTPException(
+                status_code=503,
+                detail="The local model returned an empty answer.",
+            )
+
+        return ChatResponse(
+            answer=result.answer.strip(),
+            commit_sha=result.commit_sha,
+            tool_calls=result.tool_calls,
+            citations=result.citations,
+        )
+
     try:
-        answer = await ask_agent(request.app.state.repo_agent, message)
+        if payload.temperature != 0.2 or (payload.instructions and payload.instructions.strip()):
+            answer = await ask_agent(
+                request.app.state.repo_agent,
+                message,
+                temperature=payload.temperature,
+                instructions=payload.instructions,
+            )
+        else:
+            answer = await ask_agent(request.app.state.repo_agent, message)
     except (APIConnectionError, APIStatusError) as error:
         raise HTTPException(
             status_code=503,

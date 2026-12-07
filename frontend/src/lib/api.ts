@@ -32,8 +32,18 @@ export async function fetchHealth(signal?: AbortSignal): Promise<boolean> {
   );
 }
 
+export interface ChatOptions {
+  repo?: string;
+  commit?: string;
+  max_turns?: number;
+  temperature?: number;
+  max_file_lines?: number;
+  instructions?: string;
+}
+
 export async function executeChat(
   message: string,
+  options?: ChatOptions,
   signal?: AbortSignal,
 ): Promise<ApiExchange> {
   const started = performance.now();
@@ -43,11 +53,19 @@ export async function executeChat(
     second: "2-digit",
   });
 
+  const payload: Record<string, unknown> = { message };
+  if (options?.repo?.trim()) payload.repo = options.repo.trim();
+  if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
+  if (options?.temperature !== undefined) payload.temperature = options.temperature;
+  if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
+  if (options?.instructions?.trim()) payload.instructions = options.instructions.trim();
+
   try {
     const response = await fetch(`${apiOrigin}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(payload),
       signal,
     });
     const rawText = await response.text();

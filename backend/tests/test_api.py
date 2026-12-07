@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from openai import APIConnectionError
 
 from app import main
+from app.agents.repo_agent import AgentRunResult, ToolCallTrace
 from app.services.github import (
     GitHubRateLimitError,
     RepoFileResult,
@@ -44,7 +45,7 @@ def test_chat_returns_agent_answer(client, monkeypatch):
     response = client.post("/api/chat", json={"message": " What is ASGI? "})
 
     assert response.status_code == 200
-    assert response.json() == {"answer": "An interface for asynchronous Python web applications."}
+    assert response.json()["answer"] == "An interface for asynchronous Python web applications."
 
 
 def test_inference_outage_preserves_backend_health(client, monkeypatch):
@@ -114,3 +115,59 @@ def test_repo_file_endpoint_returns_file_and_permalink(client, monkeypatch):
     )
     assert response.status_code == 200
     assert response.json()["github_url"] == "https://github.com/pallets/click/blob/abc123/src/click/__init__.py"
+
+
+def test_chat_with_repo_returns_tool_calls_and_citations(client, monkeypatch):
+    async def fake_resolve(_client, owner, repo):
+        assert (owner, repo) == ("pallets", "click")
+        return "main", "pin123"
+
+    async def fake_repo_agent(_agent, message, context, *, max_turns, temperature, instructions):
+        assert message == "What is in pyproject?"
+        assert context.commit_sha == "pin123"
+        assert context.max_file_lines == 150
+        assert max_turns == 4
+        assert temperature == 0.5
+        assert instructions == "Be extra brief."
+        return AgentRunResult(
+            answer="It uses flit_core.",
+            commit_sha="pin123",
+            tool_calls=[
+                ToolCallTrace(
+                    name="read_repo_file",
+                    arguments='{"path": "pyproject.toml"}',
+                    output_preview="1: [build-system]",
+                )
+            ],
+            citations=["https://github.com/pallets/click/blob/pin123/pyproject.toml"],
+        )
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+    monkeypatch.setattr(main, "ask_repo_agent", fake_repo_agent)
+
+    response = client.post(
+        "/api/chat",
+        json={
+            "message": "What is in pyproject?",
+            "repo": "pallets/click",
+            "max_turns": 4,
+            "temperature": 0.5,
+            "max_file_lines": 150,
+            "instructions": "Be extra brief.",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer"] == "It uses flit_core."
+    assert body["commit_sha"] == "pin123"
+    assert len(body["tool_calls"]) == 1
+    assert body["citations"] == ["https://github.com/pallets/click/blob/pin123/pyproject.toml"]
+
+
+def test_chat_with_invalid_repo_returns_422(client):
+    response = client.post(
+        "/api/chat",
+        json={"message": "Explain this repo", "repo": "not-a-valid-slug"},
+    )
+    assert response.status_code == 422
