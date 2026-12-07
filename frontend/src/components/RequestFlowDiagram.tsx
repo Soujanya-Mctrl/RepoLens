@@ -25,7 +25,8 @@ function getNodesForMode(
 ): { nodes: FlowNode[]; caption: string } {
   const matchesMode =
     latest !== null &&
-    (((mode === "chat" || mode === "repo-chat") && latest.endpoint === "/api/chat") ||
+    (((mode === "chat" || mode === "repo-chat") &&
+      (latest.endpoint === "/api/chat" || latest.endpoint === "/api/chat/stream")) ||
       (mode === "health" && latest.endpoint === "/api/health") ||
       (mode === "repo-tree" && latest.endpoint === "/api/repos/tree") ||
       (mode === "repo-file" && latest.endpoint === "/api/repos/file"));

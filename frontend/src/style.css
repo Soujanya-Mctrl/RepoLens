@@ -1095,3 +1095,35 @@ a {
 .citation-list a {
   overflow-wrap: anywhere;
 }
+
+.knobs-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.stream-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.stream-toggle input {
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+
+.live-stream-box {
+  margin-top: 0.5rem;
+}
+
+.live-pill {
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--signal);
+  color: var(--signal);
+  font-size: 0.7rem;
+}

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { RequestFlowDiagram, type WorkbenchMode } from "../../components/RequestFlowDiagram";
 import {
   type ApiExchange,
+  type ChatStreamEvent,
   apiOrigin,
   executeChat,
+  executeChatStream,
   executeHealthCheck,
   executeRepoRequest,
 } from "../../lib/api";
@@ -94,9 +96,9 @@ const presets: PresetExperiment[] = [
     id: "repo-chat",
     title: "Ask about a GitHub repo",
     expected: "Phase 2 · Tools · 200",
-    pipeline: "Browser -> FastAPI (pin commit) -> Agents SDK (list_repo_files + read_repo_file) -> Ollama",
+    pipeline: "Browser -> FastAPI (pin commit) -> Agents SDK (list + search + read) -> Ollama",
     description:
-      "Phase 2: Lets the agent choose read-only GitHub tools, inspect files, and cite pinned source links.",
+      "Phase 2: Lets the agent choose read-only GitHub tools, search & read files, and cite pinned source links.",
     mode: "repo-chat",
     message: "What build backend and Python version does pyproject.toml specify?",
   },
@@ -114,6 +116,7 @@ interface ToolCallTrace {
   name: string;
   arguments: string;
   output_preview: string;
+  output?: string;
 }
 
 interface ReadableExplanation {
@@ -292,6 +295,13 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [temperature, setTemperature] = useState<number>(0.2);
   const [maxFileLines, setMaxFileLines] = useState<number>(200);
   const [customInstructions, setCustomInstructions] = useState<string>("");
+  const [streamLive, setStreamLive] = useState<boolean>(true);
+  const [liveAnswer, setLiveAnswer] = useState<string>("");
+  const [liveTools, setLiveTools] = useState<
+    Array<{ index: number; name: string; arguments: string; output_preview?: string; output?: string }>
+  >([]);
+  const [liveCitations, setLiveCitations] = useState<string[]>([]);
+  const [liveCommitSha, setLiveCommitSha] = useState<string>("");
   const [isSending, setIsSending] = useState(false);
   const [latest, setLatest] = useState<ApiExchange | null>(null);
   const [history, setHistory] = useState<ApiExchange[]>([]);
@@ -331,6 +341,11 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     abortRef.current = controller;
 
     setIsSending(true);
+    setLiveAnswer("");
+    setLiveTools([]);
+    setLiveCitations([]);
+    setLiveCommitSha("");
+
     let result: ApiExchange;
     if (mode === "health") {
       result = await executeHealthCheck(controller.signal);
@@ -353,6 +368,48 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
       result = await executeRepoRequest(
         "/api/repos/file",
         { repo: repoSlug, path: filePath, commit: commitSha },
+        controller.signal,
+      );
+    } else if (streamLive) {
+      const handleStreamEvent = (ev: ChatStreamEvent) => {
+        if (ev.event === "status" && ev.data.commit_sha) {
+          setLiveCommitSha(ev.data.commit_sha);
+        } else if (ev.event === "tool_call") {
+          setLiveTools((prev) => [
+            ...prev,
+            {
+              index: ev.data.index,
+              name: ev.data.name,
+              arguments: ev.data.arguments,
+            },
+          ]);
+        } else if (ev.event === "tool_output") {
+          setLiveTools((prev) =>
+            prev.map((item) =>
+              item.index === ev.data.index
+                ? { ...item, output_preview: ev.data.output_preview, output: ev.data.output }
+                : item,
+            ),
+          );
+          if (ev.data.citations) {
+            setLiveCitations(ev.data.citations);
+          }
+        } else if (ev.event === "text_delta") {
+          setLiveAnswer((prev) => prev + ev.data.delta);
+        }
+      };
+
+      result = await executeChatStream(
+        message,
+        {
+          repo: mode === "repo-chat" ? repoSlug : undefined,
+          commit: mode === "repo-chat" ? commitSha : undefined,
+          max_turns: maxTurns,
+          temperature,
+          max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
+          instructions: customInstructions || undefined,
+        },
+        handleStreamEvent,
         controller.signal,
       );
     } else {
@@ -628,9 +685,19 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
               <div className="knobs-panel" aria-label="Experiment knobs">
                 <div className="knobs-header">
                   <h3>Experiment knobs</h3>
-                  <button type="button" className="knobs-reset" onClick={resetKnobs}>
-                    Reset defaults
-                  </button>
+                  <div className="knobs-header-actions">
+                    <label className="stream-toggle">
+                      <input
+                        type="checkbox"
+                        checked={streamLive}
+                        onChange={(e) => setStreamLive(e.target.checked)}
+                      />
+                      Stream live (SSE)
+                    </label>
+                    <button type="button" className="knobs-reset" onClick={resetKnobs}>
+                      Reset defaults
+                    </button>
+                  </div>
                 </div>
                 <div className="knobs-grid">
                   <label className="knob-item">
@@ -791,10 +858,65 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
             </div>
 
             {isSending && (
-              <p className="objective">
-                Dispatching request to <code>{apiOrigin}</code>. The first Qwen3
-                response may take a few seconds while Ollama loads the model.
-              </p>
+              <div className="live-stream-box">
+                <p className="objective">
+                  {streamLive && isChatLike
+                    ? `Streaming live from ${apiOrigin}/api/chat/stream${liveCommitSha ? ` · commit ${liveCommitSha.slice(0, 10)}` : ""}...`
+                    : `Dispatching request to ${apiOrigin}. The first Qwen3 response may take a few seconds while Ollama loads the model.`}
+                </p>
+
+                {streamLive && liveTools.length > 0 && (
+                  <div className="trace-panel">
+                    <h3>Live tool calls ({liveTools.length})</h3>
+                    <ol className="trace-list">
+                      {liveTools.map((call) => (
+                        <li key={call.index}>
+                          <div className="trace-top">
+                            <strong>{call.index}. {call.name}</strong>
+                            <code>{call.arguments || "{}"}</code>
+                            {!call.output_preview && (
+                              <span className="live-pill">running...</span>
+                            )}
+                          </div>
+                          {call.output_preview && (
+                            <p className="trace-preview">{call.output_preview}</p>
+                          )}
+                          {call.output && call.output.length > (call.output_preview?.length ?? 0) - 3 && (
+                            <details className="payload-preview">
+                              <summary>Full tool output ({call.output.length} chars)</summary>
+                              <pre>
+                                <code>{call.output}</code>
+                              </pre>
+                            </details>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                {streamLive && liveAnswer && (
+                  <div className="checkpoint">
+                    <h3>Generating answer...</h3>
+                    <p className="answer-body">{liveAnswer}</p>
+                  </div>
+                )}
+
+                {streamLive && liveCitations.length > 0 && (
+                  <div className="trace-panel">
+                    <h3>Sources discovered ({liveCitations.length})</h3>
+                    <ul className="citation-list">
+                      {liveCitations.map((url) => (
+                        <li key={url}>
+                          <a href={url} target="_blank" rel="noreferrer">
+                            {url.replace("https://github.com/", "")}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             )}
 
             {!isSending && !latest && (
@@ -856,6 +978,14 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                               </div>
                               {call.output_preview && (
                                 <p className="trace-preview">{call.output_preview}</p>
+                              )}
+                              {call.output && call.output.length > (call.output_preview?.length ?? 0) - 3 && (
+                                <details className="payload-preview">
+                                  <summary>Full tool output ({call.output.length} chars)</summary>
+                                  <pre>
+                                    <code>{call.output}</code>
+                                  </pre>
+                                </details>
                               )}
                             </li>
                           ))}

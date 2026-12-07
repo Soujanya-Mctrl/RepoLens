@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -5,6 +6,7 @@ from typing import Annotated
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -15,6 +17,7 @@ from app.agents.repo_agent import (
     ask_repo_agent,
     create_agent,
     create_repo_agent,
+    stream_agent_events,
 )
 from app.config import Settings
 from app.services.github import (
@@ -173,6 +176,64 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(status_code=503, detail="The local model returned an empty answer.")
 
     return ChatResponse(answer=answer.strip())
+
+
+def _format_sse(event: str, data: dict[str, object]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="Message must contain text.")
+
+    repo_slug = (payload.repo or "").strip()
+    context: RepoContext | None = None
+    active_agent = request.app.state.repo_agent
+
+    if repo_slug:
+        try:
+            owner, name = parse_repo_slug(repo_slug)
+            pinned_sha = (payload.commit or "").strip()
+            if not pinned_sha:
+                _, pinned_sha = await resolve_default_branch_commit(
+                    request.app.state.github_client,
+                    owner,
+                    name,
+                )
+        except GitHubError as error:
+            _raise_for_github_error(error)
+
+        context = RepoContext(
+            github_client=request.app.state.github_client,
+            owner=owner,
+            repo=name,
+            commit_sha=pinned_sha,
+            max_file_bytes=request.app.state.settings.github_max_file_bytes,
+            max_file_lines=payload.max_file_lines,
+        )
+        active_agent = request.app.state.repo_tools_agent
+
+    async def event_generator() -> AsyncIterator[str]:
+        async for event_name, event_data in stream_agent_events(
+            active_agent,
+            message,
+            context=context,
+            max_turns=payload.max_turns,
+            temperature=payload.temperature,
+            instructions=payload.instructions,
+        ):
+            yield _format_sse(event_name, event_data)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def _raise_for_github_error(error: GitHubError) -> None:

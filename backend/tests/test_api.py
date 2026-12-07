@@ -171,3 +171,47 @@ def test_chat_with_invalid_repo_returns_422(client):
         json={"message": "Explain this repo", "repo": "not-a-valid-slug"},
     )
     assert response.status_code == 422
+
+
+def test_chat_stream_emits_sse_events(client, monkeypatch):
+    async def fake_resolve(_client, owner, repo):
+        assert (owner, repo) == ("pallets", "click")
+        return "main", "pin123"
+
+    async def fake_stream(*_args, **_kwargs):
+        yield ("status", {"stage": "running_agent", "commit_sha": "pin123", "max_turns": 6})
+        yield ("tool_call", {"index": 1, "name": "read_repo_file", "arguments": '{"path":"README.md"}'})
+        yield ("tool_output", {"index": 1, "output_preview": "1: # Click", "citations": ["https://github.com/pallets/click/blob/pin123/README.md"]})
+        yield ("text_delta", {"delta": "Click is "})
+        yield ("text_delta", {"delta": "a CLI library."})
+        yield (
+            "done",
+            {
+                "answer": "Click is a CLI library.",
+                "commit_sha": "pin123",
+                "tool_calls": [
+                    {
+                        "name": "read_repo_file",
+                        "arguments": '{"path":"README.md"}',
+                        "output_preview": "1: # Click",
+                    }
+                ],
+                "citations": ["https://github.com/pallets/click/blob/pin123/README.md"],
+            },
+        )
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+    monkeypatch.setattr(main, "stream_agent_events", fake_stream)
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "What is Click?", "repo": "pallets/click"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    text = response.text
+    assert "event: tool_call" in text
+    assert "event: tool_output" in text
+    assert "event: text_delta" in text
+    assert "event: done" in text
+    assert "Click is a CLI library." in text

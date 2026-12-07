@@ -30,9 +30,10 @@ DEFAULT_CHAT_INSTRUCTIONS = "You are a concise software engineering assistant."
 
 DEFAULT_REPO_INSTRUCTIONS = (
     "You are RepoLens, a repository-grounded software engineering assistant. "
-    "Use list_repo_files and read_repo_file to inspect the repository before answering. "
+    "Use list_repo_files, search_repo_file, and read_repo_file to inspect the repository before answering. "
     "Only state facts you directly observed in the files you read. "
-    "Cite exact GitHub source links (https://github.com/...) returned by read_repo_file. "
+    "Cite exact GitHub source links (https://github.com/...) returned by read_repo_file or search_repo_file. "
+    "If a file is truncated, use search_repo_file or read_repo_file with a higher start_line instead of guessing. "
     "If the repository does not contain the answer or a file is missing, say so clearly instead of guessing."
 )
 
@@ -41,6 +42,7 @@ class ToolCallTrace(BaseModel):
     name: str
     arguments: str
     output_preview: str
+    output: str = ""
 
 
 class AgentRunResult(BaseModel):
@@ -182,6 +184,107 @@ async def read_repo_file(
     )
 
 
+async def _search_repo_file_impl(
+    rc: RepoContext,
+    path: str,
+    query: str,
+    context_lines: int = 3,
+    max_matches: int = 10,
+) -> str:
+    clean_query = query.strip()
+    if not clean_query:
+        return "[Tool error] Search query must be non-empty."
+
+    try:
+        file_result = await fetch_repo_file(
+            rc.github_client,
+            rc.owner,
+            rc.repo,
+            path,
+            commit_sha=rc.commit_sha,
+            max_file_bytes=rc.max_file_bytes,
+        )
+    except GitHubError as error:
+        return f"[Tool error] Could not search '{path}': {error}"
+
+    all_lines = file_result.content.splitlines()
+    needle = clean_query.lower()
+    ctx_radius = max(0, min(context_lines, 10))
+    limit = max(1, min(max_matches, 20))
+
+    match_indices = [
+        idx for idx, line in enumerate(all_lines) if needle in line.lower()
+    ]
+    fallback_note = ""
+    if not match_indices and ("." in clean_query or clean_query.startswith("@")):
+        symbol = clean_query.lstrip("@").split(".")[-1].strip()
+        if symbol and symbol.lower() != needle:
+            match_indices = [
+                idx for idx, line in enumerate(all_lines) if symbol.lower() in line.lower()
+            ]
+            if match_indices:
+                fallback_note = (
+                    f"[No exact match for '{clean_query}'; showing matches for '{symbol}']\n"
+                )
+
+    if not match_indices:
+        return (
+            f"File: {file_result.path} @ {file_result.commit_sha} ({len(all_lines)} lines)\n"
+            f"Source: {file_result.github_url}\n"
+            f"No matches for '{clean_query}'. Try searching for a shorter symbol name like 'def command'."
+        )
+
+    if file_result.github_url not in rc.citations:
+        rc.citations.append(file_result.github_url)
+
+    blocks: list[str] = []
+    for match_idx in match_indices[:limit]:
+        start = max(0, match_idx - ctx_radius)
+        end = min(len(all_lines) - 1, match_idx + ctx_radius)
+        snippet = "\n".join(
+            f"{i + 1}: {all_lines[i]}" for i in range(start, end + 1)
+        )
+        blocks.append(f"--- Match near line {match_idx + 1} ---\n{snippet}")
+
+    extra = (
+        f"\n[Showing first {limit} of {len(match_indices)} matches]"
+        if len(match_indices) > limit
+        else ""
+    )
+    return (
+        f"File: {file_result.path} @ {file_result.commit_sha}\n"
+        f"Source: {file_result.github_url}\n"
+        + fallback_note
+        + "\n".join(blocks)
+        + extra
+    )
+
+
+@function_tool
+async def search_repo_file(
+    ctx: RunContextWrapper[RepoContext],
+    path: str,
+    query: str,
+    context_lines: int = 3,
+    max_matches: int = 10,
+) -> str:
+    """Search for a keyword or symbol inside a file at the pinned repository commit.
+
+    Args:
+        path: Repository-relative file path (e.g. 'src/click/decorators.py').
+        query: Case-insensitive substring or symbol name (e.g. 'def command' rather than '@click.command').
+        context_lines: Number of surrounding lines to include around each match (0..10).
+        max_matches: Maximum number of matches to return (1..20).
+    """
+    return await _search_repo_file_impl(
+        ctx.context,
+        path=path,
+        query=query,
+        context_lines=context_lines,
+        max_matches=max_matches,
+    )
+
+
 def create_agent(client: AsyncOpenAI, model: str) -> Agent:
     set_tracing_disabled(True)
     return Agent(
@@ -197,7 +300,7 @@ def create_repo_agent(client: AsyncOpenAI, model: str) -> Agent[RepoContext]:
         name="RepoLens-Tools",
         instructions=DEFAULT_REPO_INSTRUCTIONS,
         model=OpenAIChatCompletionsModel(model=model, openai_client=client),
-        tools=[list_repo_files, read_repo_file],
+        tools=[list_repo_files, search_repo_file, read_repo_file],
     )
 
 
@@ -229,8 +332,10 @@ def _extract_tool_calls(items: list[object]) -> list[ToolCallTrace]:
             preview = output_text[:220] + ("..." if len(output_text) > 220 else "")
             if call_id is not None and str(call_id) in calls_by_id:
                 calls_by_id[str(call_id)].output_preview = preview
+                calls_by_id[str(call_id)].output = output_text
             elif ordered_calls:
                 ordered_calls[-1].output_preview = preview
+                ordered_calls[-1].output = output_text
 
     return ordered_calls
 
@@ -400,11 +505,13 @@ async def stream_agent_events(
                     )
                     if 0 <= idx < len(tool_calls):
                         tool_calls[idx].output_preview = preview
+                        tool_calls[idx].output = output_text
                     yield (
                         "tool_output",
                         {
                             "index": idx + 1 if idx >= 0 else 1,
                             "output_preview": preview,
+                            "output": output_text,
                             "citations": list(context.citations) if context else [],
                         },
                     )

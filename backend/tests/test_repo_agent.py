@@ -12,6 +12,7 @@ from app.agents.repo_agent import (
     ToolCallTrace,
     _list_repo_files_impl,
     _read_repo_file_impl,
+    _search_repo_file_impl,
     ask_repo_agent,
     create_repo_agent,
 )
@@ -150,6 +151,7 @@ async def test_ask_repo_agent_extracts_tool_calls_and_handles_max_turns(monkeypa
                 name="read_repo_file",
                 arguments='{"path":"README.md"}',
                 output_preview="1: # Demo",
+                output="1: # Demo",
             )
         ]
 
@@ -160,3 +162,70 @@ async def test_ask_repo_agent_extracts_tool_calls_and_handles_max_turns(monkeypa
         limited = await ask_repo_agent(agent, "What is this?", ctx, max_turns=1)
         assert "max_turns=1" in limited.answer
         assert limited.citations == ["https://github.com/octo/demo/blob/abc123/README.md"]
+
+
+@pytest.mark.anyio
+async def test_search_repo_file_finds_matches_with_context():
+    sha = "cafebabe"
+    content = "import functools\n\n# decorator\ndef command(name=None):\n    return name\n"
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/octo/demo/contents/src/decorators.py":
+            return httpx.Response(
+                200,
+                json={
+                    "type": "file",
+                    "size": len(content),
+                    "encoding": "base64",
+                    "content": encoded,
+                },
+            )
+        return httpx.Response(404)
+
+    async with _mock_client(handler) as client:
+        rc = RepoContext(
+            github_client=client,
+            owner="octo",
+            repo="demo",
+            commit_sha=sha,
+        )
+        out = await _search_repo_file_impl(
+            rc, path="src/decorators.py", query="def command", context_lines=1
+        )
+        assert "Match near line 4" in out
+        assert "4: def command(name=None):" in out
+        assert rc.citations == [f"https://github.com/octo/demo/blob/{sha}/src/decorators.py"]
+
+
+@pytest.mark.anyio
+async def test_search_repo_file_falls_back_from_qualified_decorator_name():
+    sha = "cafebabe"
+    content = "def command(name=None):\n    return name\n"
+    encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/octo/demo/contents/src/decorators.py":
+            return httpx.Response(
+                200,
+                json={
+                    "type": "file",
+                    "size": len(content),
+                    "encoding": "base64",
+                    "content": encoded,
+                },
+            )
+        return httpx.Response(404)
+
+    async with _mock_client(handler) as client:
+        rc = RepoContext(
+            github_client=client,
+            owner="octo",
+            repo="demo",
+            commit_sha=sha,
+        )
+        out = await _search_repo_file_impl(
+            rc, path="src/decorators.py", query="@click.command", context_lines=1
+        )
+        assert "showing matches for 'command'" in out
+        assert "1: def command(name=None):" in out

@@ -230,3 +230,148 @@ export async function executeRepoRequest(
     };
   }
 }
+
+export type ChatStreamEvent =
+  | { event: "status"; data: { stage?: string; commit_sha?: string; max_turns?: number } }
+  | { event: "tool_call"; data: { index: number; name: string; arguments: string } }
+  | { event: "tool_output"; data: { index: number; output_preview: string; output?: string; citations?: string[] } }
+  | { event: "text_delta"; data: { delta: string } }
+  | {
+      event: "done";
+      data: {
+        answer: string;
+        commit_sha?: string | null;
+        tool_calls?: Array<{ name: string; arguments: string; output_preview: string; output?: string }>;
+        citations?: string[];
+      };
+    }
+  | { event: "error"; data: { status?: number; detail?: string } };
+
+export async function executeChatStream(
+  message: string,
+  options: ChatOptions | undefined,
+  onEvent: (ev: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<ApiExchange> {
+  const started = performance.now();
+  const timestamp = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+  const payload: Record<string, unknown> = { message };
+  if (options?.repo?.trim()) payload.repo = options.repo.trim();
+  if (options?.commit?.trim()) payload.commit = options.commit.trim();
+  if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
+  if (options?.temperature !== undefined) payload.temperature = options.temperature;
+  if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
+  if (options?.instructions?.trim()) payload.instructions = options.instructions.trim();
+
+  try {
+    const response = await fetch(`${apiOrigin}/api/chat/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      const rawText = await response.text();
+      let body: unknown = rawText;
+      try {
+        body = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        body = rawText;
+      }
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        endpoint: "/api/chat/stream",
+        method: "POST",
+        prompt: message,
+        status: response.status,
+        statusText: response.statusText,
+        ok: false,
+        latencyMs: Math.round(performance.now() - started),
+        body,
+        rawText,
+        timestamp,
+      };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalBody: unknown = null;
+    let finalStatus = 200;
+    let finalOk = true;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() ?? "";
+
+      for (const chunk of chunks) {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        try {
+          const parsed = JSON.parse(dataLines.join("\n"));
+          const typed = { event: eventName, data: parsed } as ChatStreamEvent;
+          onEvent(typed);
+          if (typed.event === "done") {
+            finalBody = typed.data;
+          } else if (typed.event === "error") {
+            finalStatus = typed.data.status ?? 503;
+            finalOk = false;
+            finalBody = { detail: typed.data.detail ?? "Streaming error" };
+          }
+        } catch {
+          // Ignore malformed SSE chunk
+        }
+      }
+    }
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/chat/stream",
+      method: "POST",
+      prompt: message,
+      status: finalStatus,
+      statusText: finalOk ? "OK" : "Error",
+      ok: finalOk,
+      latencyMs: Math.round(performance.now() - started),
+      body: finalBody,
+      rawText: finalBody ? JSON.stringify(finalBody) : "",
+      timestamp,
+    };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      endpoint: "/api/chat/stream",
+      method: "POST",
+      prompt: message,
+      status: null,
+      statusText: isAbort ? "Aborted" : "Network Error",
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      body: null,
+      rawText: "",
+      networkError: isAbort
+        ? "Request cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
+      timestamp,
+    };
+  }
+}
