@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+.uv-cache/
+.uv-python/
+.corepack/
+.pnpm-store/
+.repolens-runtime/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+*.tsbuildinfo
