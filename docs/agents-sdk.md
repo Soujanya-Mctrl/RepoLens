@@ -2,15 +2,15 @@
 
 RepoLens uses the **OpenAI Agents SDK** (`openai-agents`) in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py) to connect FastAPI to local or cloud OpenAI-compatible inference.
 
-## Current utilization (Phase 0–2 complete + Phase 3 streaming)
+## Current utilization (Phases 0–3 complete)
 
-RepoLens now uses the core tool-calling, context, configuration, and streaming primitives of `openai-agents` in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py):
+RepoLens now uses ~65–70% of the core `openai-agents` primitives across [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py) and [`backend/app/main.py`](../backend/app/main.py):
 
-- **`Agent` & `OpenAIChatCompletionsModel`**: Both a general chat agent (`create_agent`) and a tool-enabled repo agent (`create_repo_agent`) backed by local Ollama (`qwen3:4b-instruct`).
-- **`@function_tool` + `RunContextWrapper[RepoContext]`**: Read-only tools (`list_repo_files`, `search_repo_file`, `read_repo_file`) scoped to a pinned `commit_sha` without leaking client/repo plumbing into prompts.
-- **`Runner.run()` & `Runner.run_streamed()`**: Multi-turn execution (`max_turns` knob, `MaxTurnsExceeded` handling), `ToolCallItem` / `ToolCallOutputItem` trace extraction, and live SSE streaming (`RawResponsesStreamEvent`, `RunItemStreamEvent`) via `POST /api/chat/stream`.
-- **`RunConfig` & `ModelSettings`**: Runtime `temperature` knob and live `instructions` override via `agent.clone(...)`.
-- **`set_tracing_disabled(True)`**: Disables cloud tracing for local-only runs.
+- **`Agent` & `OpenAIChatCompletionsModel`**: General chat (`create_agent`) and 5 repo-tool architectures (`create_repo_agents_by_architecture`), runnable against either local Ollama or cloud Groq (`provider: "ollama" | "groq"`).
+- **`@function_tool` + `RunContextWrapper[RepoContext]`**: Read-only tools (`list_repo_files`, `search_repo_file`, `read_repo_file`) scoped to a pinned `commit_sha`.
+- **Multi-Agent Orchestration**: `single_agent`, `plan_execute` (Planner → Executor), `agents_as_tools` (`Agent.as_tool()`), `handoffs` (`Agent(handoffs=[...])` + `handoff_description`), and `hitl` (Human-in-the-Loop pause/edit/resume).
+- **`Runner.run()` & `Runner.run_streamed()`**: Multi-turn execution (`max_turns` knob, `MaxTurnsExceeded`), `ToolCallItem` / `ToolCallOutputItem` trace extraction, `AgentUpdatedStreamEvent` handoff tracking, and live SSE streaming (`POST /api/chat/stream` & `POST /api/chat/compare/stream`).
+- **`RunConfig` & `ModelSettings`**: Runtime `temperature` knob, live `instructions` override via `agent.clone(...)`, and conversation `history` injection from SQLite sessions.
 
 ## Remaining capabilities to unlock (Phases 3–6)
 

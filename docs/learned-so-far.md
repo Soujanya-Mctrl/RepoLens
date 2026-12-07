@@ -52,3 +52,29 @@ A running engineering log of the concepts, failure modes, and architecture decis
    - Wired `Temperature` (`ModelSettings` via `RunConfig`), `Max turns` (`MaxTurnsExceeded`), `Max file lines`, and `System instructions` overrides from the Workbench into `POST /api/chat` and `POST /api/chat/stream`.
    - Streamed `status`, `tool_call`, `tool_output`, `text_delta`, and `done` events in real time so every turn is visible as it executes.
    - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/app/main.py`](../backend/app/main.py), [`frontend/src/lib/api.ts`](../frontend/src/lib/api.ts)
+
+---
+
+## Phase 2.5 · Tool-Calling Architectures & Parallel Evaluation
+
+1. **Comparing 5 orchestration patterns on the same codebase**
+   - Implemented `single_agent`, `plan_execute` (Planner → Executor), `agents_as_tools` (Coordinator + `RepoNavigator` / `CodeReader` via `Agent.as_tool()`), `handoffs` (Router → `RepoOverviewSpecialist` / `SymbolLookupSpecialist`), and `hitl` (Human-in-the-Loop pause, editable plan approval, and resume).
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`frontend/src/components/RequestFlowDiagram.tsx`](../frontend/src/components/RequestFlowDiagram.tsx), [`frontend/src/features/architecture/ArchitecturePage.tsx`](../frontend/src/features/architecture/ArchitecturePage.tsx)
+
+2. **Parallel evaluation, `asyncio.Queue` SSE multiplexing & safety-refusal lessons**
+   - Built `POST /api/chat/compare` and `POST /api/chat/compare/stream` using `asyncio.gather` + `asyncio.Queue` so `/compare` streams latency, tool calls, citations, and SVG bar charts live.
+   - Observed that prompts containing sensitive keywords (e.g., `"production database password"`) can trigger a model's safety refusal *before* any tool is called (`0 tools · 0 citations`), and that single-GPU Ollama queues concurrent parallel requests sequentially unless `parallel=false`.
+   - Files: [`backend/app/main.py`](../backend/app/main.py), [`frontend/src/features/compare/ComparePage.tsx`](../frontend/src/features/compare/ComparePage.tsx)
+
+---
+
+## Phase 3 · Make the App Usable
+
+1. **SQLite session persistence & clean stream interruption**
+   - Stored sessions and completed turns in local SQLite (`backend/.repolens.db`) using Python's built-in `sqlite3`. Only `done` turns are persisted; clicking **Abort** mid-stream restores the prompt in the UI and leaves SQLite history uncorrupted.
+   - Files: [`backend/app/services/sessions.py`](../backend/app/services/sessions.py), [`backend/tests/test_sessions.py`](../backend/tests/test_sessions.py), [`backend/app/main.py`](../backend/app/main.py)
+
+2. **Explorer UX, CSS specificity & multi-provider routing**
+   - Built `/explorer` with a chat-first layout, optimistic user turns, starter prompt chips, filterable pinned file tree, auto-scrolling Source viewer (clicking a chat citation opens the file inline), and optional `GROQ_API_KEY` cloud provider switching alongside local Ollama.
+   - Learned to isolate sidebar button styles inside `.explorer-layout` so shared `.phases button` grid rules from `/learn` don't squeeze file paths into `2ch` columns.
+   - Files: [`frontend/src/features/explorer/ExplorerPage.tsx`](../frontend/src/features/explorer/ExplorerPage.tsx), [`frontend/src/style.css`](../frontend/src/style.css), [`backend/app/config.py`](../backend/app/config.py)

@@ -42,6 +42,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** In the browser, select a public repository, ask a question, observe real tool activity, and open a cited source. Reload to recover the conversation. Interrupt a stream and confirm the UI shows its actual state and the session can accept another question.
 
+**Status.** Complete and verified — SQLite persistence is implemented in [`backend/app/services/sessions.py`](../backend/app/services/sessions.py) (`GET/POST /api/sessions`, `GET/DELETE /api/sessions/{session_id}`), multi-turn history + optional Groq provider routing are wired in [`backend/app/main.py`](../backend/app/main.py), and the chat-first Repository Explorer & Source Viewer UI is live at `/explorer` in [`frontend/src/features/explorer/ExplorerPage.tsx`](../frontend/src/features/explorer/ExplorerPage.tsx). Tested in [`backend/tests/test_sessions.py`](../backend/tests/test_sessions.py) and [`backend/tests/test_api.py`](../backend/tests/test_api.py).
+
 ## Phase 4 · Compare local and cloud inference
 
 **Objective.** Distinguish provider compatibility, model behavior, and machine or network performance.

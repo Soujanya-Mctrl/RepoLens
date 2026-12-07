@@ -4,9 +4,11 @@ RepoLens is a local AI engineering project. This first milestone connects a Vite
 
 ## Frontend views
 
-- **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `POST /api/chat/stream` (live SSE), `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 8 preset experiments (`200`, `422`, `503`, GitHub tree/file, repo Q&A with tools), adjustable **Experiment knobs** (`Temperature`, `Max turns`, `Max file lines`, `System instructions`), a live **Architecture path** flow diagram, expandable tool outputs, curl export, and session history.
+- **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `POST /api/chat/stream` (live SSE), `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 8 preset experiments (`200`, `422`, `503`, GitHub tree/file, repo Q&A with tools), 5 selectable **Tool-calling architectures** (`single_agent`, `plan_execute`, `agents_as_tools`, `handoffs`, `hitl`), adjustable **Experiment knobs**, a live **Architecture path** flow diagram, expandable tool outputs, curl export, and session history.
+- **`/explorer` (Repository Explorer):** Chat-first multi-turn workspace backed by local SQLite (`backend/.repolens.db`) with saved sessions, filterable pinned file tree, line-numbered **Source viewer** (clicking chat citations opens files inline), Ollama/Groq provider switching, and clean stream abort recovery.
+- **`/compare` (Parallel Evaluation & Compare):** Runs multiple tool-calling architectures against the same pinned commit (`POST /api/chat/compare/stream`) with live SSE cards, KPI metrics, SVG bar charts, and interactive Human Eval scoring.
 - **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
-- **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, and the V1–V6 target stack.
+- **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, V1–V6 target stack, and all 5 tool-calling architectures.
 
 Follow the [RepoLens learning roadmap](docs/learning-roadmap.md) for exercises and checkpoints from the first local request through repository exploration, evaluation, and deployment.
 
@@ -31,7 +33,7 @@ uv sync --locked
 uv run --locked uvicorn app.main:app --reload --port 8000
 ```
 
-The backend defaults to local Ollama and unauthenticated GitHub REST API reads (60 req/hr). To change settings or add an optional `GITHUB_TOKEN` (5,000 req/hr), copy `backend/.env.example` to `backend/.env` and edit the values there.
+The backend defaults to local Ollama and unauthenticated GitHub REST API reads (60 req/hr). To change settings, add an optional `GITHUB_TOKEN` (5,000 req/hr), or enable Groq (`GROQ_API_KEY`), copy `backend/.env.example` to `backend/.env` and edit the values there.
 
 Open a second PowerShell window at the repository root and start Vite.
 
