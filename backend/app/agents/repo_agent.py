@@ -1,3 +1,4 @@
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Literal
@@ -48,6 +49,13 @@ DEFAULT_REPO_INSTRUCTIONS = (
 )
 
 
+class UsageMetrics(BaseModel):
+    requests: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+
 class ToolCallTrace(BaseModel):
     name: str
     arguments: str
@@ -62,6 +70,8 @@ class AgentRunResult(BaseModel):
     awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
+    ttft_ms: int | None = None
+    usage: UsageMetrics | None = None
 
 
 @dataclass
@@ -481,6 +491,42 @@ async def ask_agent(
     return result.final_output
 
 
+def _extract_usage(result: object) -> UsageMetrics | None:
+    cw = getattr(result, "context_wrapper", None)
+    usage = getattr(cw, "usage", None) if cw is not None else None
+    if usage is None:
+        return None
+    requests = int(getattr(usage, "requests", 0) or 0)
+    in_tok = getattr(usage, "input_tokens", None)
+    out_tok = getattr(usage, "output_tokens", None)
+    tot_tok = getattr(usage, "total_tokens", None)
+    return UsageMetrics(
+        requests=requests,
+        input_tokens=int(in_tok) if isinstance(in_tok, int) and in_tok > 0 else None,
+        output_tokens=int(out_tok) if isinstance(out_tok, int) and out_tok > 0 else None,
+        total_tokens=int(tot_tok) if isinstance(tot_tok, int) and tot_tok > 0 else None,
+    )
+
+
+def _merge_usage(a: UsageMetrics | None, b: UsageMetrics | None) -> UsageMetrics | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+
+    def _sum_opt(x: int | None, y: int | None) -> int | None:
+        if x is None and y is None:
+            return None
+        return (x or 0) + (y or 0)
+
+    return UsageMetrics(
+        requests=a.requests + b.requests,
+        input_tokens=_sum_opt(a.input_tokens, b.input_tokens),
+        output_tokens=_sum_opt(a.output_tokens, b.output_tokens),
+        total_tokens=_sum_opt(a.total_tokens, b.total_tokens),
+    )
+
+
 def _format_message_with_history(
     message: str,
     history: list[dict[str, str]] | None,
@@ -517,6 +563,7 @@ async def ask_repo_agent(
     effective_message = _format_message_with_history(message, history)
     prompt_for_agent = effective_message
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
+    plan_usage: UsageMetrics | None = None
 
     try:
         if plan_output is not None:
@@ -533,6 +580,7 @@ async def ask_repo_agent(
                 max_turns=plan_turns,
                 run_config=run_config,
             )
+            plan_usage = _extract_usage(plan_result)
             collected_calls.extend(_extract_tool_calls(list(plan_result.new_items)))
             plan_text = (
                 plan_result.final_output
@@ -548,6 +596,7 @@ async def ask_repo_agent(
                     awaiting_approval=True,
                     tool_calls=collected_calls,
                     citations=list(context.citations),
+                    usage=plan_usage,
                 )
             prompt_for_agent = (
                 f"User question: {effective_message}\n\n"
@@ -577,16 +626,19 @@ async def ask_repo_agent(
             plan=plan_output,
             tool_calls=collected_calls,
             citations=list(context.citations),
+            usage=plan_usage,
         )
 
     collected_calls.extend(_extract_tool_calls(list(result.new_items)))
     answer = result.final_output if isinstance(result.final_output, str) else str(result.final_output)
+    total_usage = _merge_usage(plan_usage, _extract_usage(result))
     return AgentRunResult(
         answer=answer,
         commit_sha=context.commit_sha,
         plan=plan_output,
         tool_calls=collected_calls,
         citations=list(context.citations),
+        usage=total_usage,
     )
 
 
@@ -618,6 +670,9 @@ async def stream_agent_events(
     effective_message = _format_message_with_history(message, history)
     prompt_for_agent = effective_message
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
+    stream_start = time.perf_counter()
+    ttft_ms: int | None = None
+    plan_usage: UsageMetrics | None = None
 
     try:
         if context is not None and plan_output is not None:
@@ -665,6 +720,7 @@ async def stream_agent_events(
                         yield ("tool_output", {"index": idx + 1 if idx >= 0 else 1, "output_preview": preview, "output": output_text, "citations": list(context.citations)})
 
             plan_text = plan_result.final_output if isinstance(plan_result.final_output, str) else str(plan_result.final_output)
+            plan_usage = _extract_usage(plan_result)
             plan_output = plan_text.strip()
             yield ("plan", {"plan": plan_output})
             if pause_after_plan:
@@ -725,6 +781,8 @@ async def stream_agent_events(
                 if getattr(event.data, "type", None) == "response.output_text.delta":
                     delta = getattr(event.data, "delta", "")
                     if isinstance(delta, str) and delta:
+                        if ttft_ms is None:
+                            ttft_ms = round((time.perf_counter() - stream_start) * 1000)
                         answer_chunks.append(delta)
                         yield ("text_delta", {"delta": delta})
             elif isinstance(event, RunItemStreamEvent):
@@ -809,8 +867,8 @@ async def stream_agent_events(
             {
                 "status": 503,
                 "detail": (
-                    "Local inference unavailable. Check that Ollama is running and "
-                    f"the configured model is installed. ({error})"
+                    "Inference provider error. Check that Ollama is running (or your "
+                    f"cloud provider key/model is valid). ({error})"
                 ),
             },
         )
@@ -835,6 +893,12 @@ async def stream_agent_events(
             "commit_sha": context.commit_sha if context else None,
             "architecture": architecture if context else "single_agent",
             "plan": plan_output,
+            "ttft_ms": ttft_ms,
+            "usage": (
+                merged.model_dump()
+                if (merged := _merge_usage(plan_usage, _extract_usage(result))) is not None
+                else None
+            ),
             "tool_calls": [call.model_dump() for call in tool_calls],
             "citations": list(context.citations) if context else [],
         },

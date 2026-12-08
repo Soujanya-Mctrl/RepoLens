@@ -16,6 +16,7 @@ from app.agents.repo_agent import (
     RepoContext,
     ToolArchitecture,
     ToolCallTrace,
+    UsageMetrics,
     ask_agent,
     ask_repo_agent,
     create_agent,
@@ -23,6 +24,11 @@ from app.agents.repo_agent import (
     stream_agent_events,
 )
 from app.config import Settings
+from app.services.evaluator import (
+    EvaluatedCandidate,
+    compute_bert_score,
+    judge_answer,
+)
 from app.services.github import (
     GitHubError,
     GitHubRateLimitError,
@@ -88,7 +94,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ollama_client, settings.llm_model
         )
         providers: dict[str, dict[str, object]] = {
-            "ollama": {"chat": ollama_chat, "repo_agents": ollama_repo_agents}
+            "ollama": {
+                "client": ollama_client,
+                "model": settings.llm_model,
+                "chat": ollama_chat,
+                "repo_agents": ollama_repo_agents,
+            }
         }
 
         if settings.groq_api_key and settings.groq_api_key.strip():
@@ -101,6 +112,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
             )
             providers["groq"] = {
+                "client": groq_client,
+                "model": settings.groq_model,
                 "chat": create_agent(groq_client, settings.groq_model),
                 "repo_agents": create_repo_agents_by_architecture(
                     groq_client, settings.groq_model
@@ -154,6 +167,8 @@ class ChatResponse(BaseModel):
     session_id: str | None = None
     plan: str | None = None
     awaiting_approval: bool = False
+    ttft_ms: int | None = None
+    usage: UsageMetrics | None = None
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
 
@@ -162,6 +177,7 @@ class CompareRequest(BaseModel):
     message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
     repo: Annotated[str, StringConstraints(min_length=1, max_length=200)]
     commit: Annotated[str | None, StringConstraints(max_length=64)] = None
+    providers: Annotated[list[Provider], Field(min_length=1, max_length=2)] = ["ollama"]
     architectures: Annotated[list[ToolArchitecture], Field(min_length=1, max_length=5)] = [
         "single_agent",
         "plan_execute",
@@ -176,8 +192,12 @@ class CompareRequest(BaseModel):
 
 class CompareResultItem(BaseModel):
     architecture: ToolArchitecture
+    provider: Provider = "ollama"
+    model: str = ""
     status: str
     latency_ms: int
+    ttft_ms: int | None = None
+    usage: UsageMetrics | None = None
     tool_call_count: int
     citation_count: int
     answer_chars: int
@@ -187,6 +207,27 @@ class CompareResultItem(BaseModel):
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
     error: str | None = None
+
+
+class JudgeCandidateInput(BaseModel):
+    id: str
+    answer: str
+    citations: list[str] = []
+    evidence_text: str = ""
+
+
+class JudgeRequest(BaseModel):
+    question: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
+    reference_answer: str | None = None
+    judge_provider: Provider = "ollama"
+    candidates: Annotated[list[JudgeCandidateInput], Field(min_length=1, max_length=10)]
+
+
+class JudgeResponse(BaseModel):
+    judge_provider: Provider
+    judge_model: str
+    bert_available: bool
+    results: list[EvaluatedCandidate]
 
 
 class CompareResponse(BaseModel):
@@ -211,9 +252,14 @@ def _get_provider_agents(request: Request, provider: Provider) -> tuple[object, 
 
 @app.get("/api/health")
 async def health(request: Request) -> dict[str, object]:
+    providers = request.app.state.providers
     return {
         "status": "healthy",
-        "providers": sorted(request.app.state.providers.keys()),
+        "providers": sorted(providers.keys()),
+        "models": {
+            name: bundle.get("model")
+            for name, bundle in providers.items()
+        },
     }
 
 
@@ -370,6 +416,8 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             session_id=session_id,
             plan=result.plan,
             awaiting_approval=result.awaiting_approval,
+            ttft_ms=result.ttft_ms,
+            usage=result.usage,
             tool_calls=result.tool_calls,
             citations=result.citations,
         )
@@ -559,7 +607,24 @@ async def repo_file(
         _raise_for_github_error(error)
 
 
+def _build_compare_targets(payload: CompareRequest) -> list[tuple[Provider, ToolArchitecture]]:
+    unique_providers: list[Provider] = []
+    for p in payload.providers:
+        if p not in unique_providers:
+            unique_providers.append(p)
+    unique_archs: list[ToolArchitecture] = []
+    for arch in payload.architectures:
+        if arch not in unique_archs:
+            unique_archs.append(arch)
+
+    if len(unique_providers) > 1:
+        chosen_arch = unique_archs[0]
+        return [(p, chosen_arch) for p in unique_providers]
+    return [(unique_providers[0], arch) for arch in unique_archs]
+
+
 async def _run_compare_single(
+    provider: Provider,
     arch: ToolArchitecture,
     request: Request,
     message: str,
@@ -569,6 +634,29 @@ async def _run_compare_single(
     payload: CompareRequest,
 ) -> CompareResultItem:
     started = time.perf_counter()
+    bundle = request.app.state.providers.get(provider)
+    if bundle is None and provider == "ollama":
+        bundle = {
+            "model": request.app.state.settings.llm_model,
+            "repo_agents": request.app.state.repo_agents,
+        }
+    if bundle is None:
+        return CompareResultItem(
+            architecture=arch,
+            provider=provider,
+            model="",
+            status="error",
+            latency_ms=0,
+            tool_call_count=0,
+            citation_count=0,
+            answer_chars=0,
+            has_citations=False,
+            answer="",
+            error=f"Provider '{provider}' is not configured. Set GROQ_API_KEY in backend/.env.",
+        )
+
+    model_name = str(bundle.get("model", ""))
+    repo_agents = bundle["repo_agents"]  # type: ignore[index]
     context = RepoContext(
         github_client=request.app.state.github_client,
         owner=owner,
@@ -579,11 +667,11 @@ async def _run_compare_single(
     )
     is_two_stage = arch in ("plan_execute", "hitl")
     selected_agent = (
-        request.app.state.repo_agents["executor"]
+        repo_agents["executor"]
         if is_two_stage
-        else request.app.state.repo_agents[arch]
+        else repo_agents[arch]
     )
-    planner = request.app.state.repo_agents["planner"] if is_two_stage else None
+    planner = repo_agents["planner"] if is_two_stage else None
 
     try:
         result = await ask_repo_agent(
@@ -598,8 +686,12 @@ async def _run_compare_single(
         answer = result.answer.strip()
         return CompareResultItem(
             architecture=arch,
+            provider=provider,
+            model=model_name,
             status="ok",
             latency_ms=elapsed_ms,
+            ttft_ms=result.ttft_ms,
+            usage=result.usage,
             tool_call_count=len(result.tool_calls),
             citation_count=len(result.citations),
             answer_chars=len(answer),
@@ -613,6 +705,8 @@ async def _run_compare_single(
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         return CompareResultItem(
             architecture=arch,
+            provider=provider,
+            model=model_name,
             status="error",
             latency_ms=elapsed_ms,
             tool_call_count=0,
@@ -643,10 +737,7 @@ async def chat_compare(payload: CompareRequest, request: Request) -> CompareResp
     except GitHubError as error:
         _raise_for_github_error(error)
 
-    unique_archs: list[ToolArchitecture] = []
-    for arch in payload.architectures:
-        if arch not in unique_archs:
-            unique_archs.append(arch)
+    targets = _build_compare_targets(payload)
 
     wall_start = time.perf_counter()
     if payload.parallel:
@@ -654,18 +745,18 @@ async def chat_compare(payload: CompareRequest, request: Request) -> CompareResp
             await asyncio.gather(
                 *[
                     _run_compare_single(
-                        arch, request, message, owner, name, pinned_sha, payload
+                        prov, arch, request, message, owner, name, pinned_sha, payload
                     )
-                    for arch in unique_archs
+                    for prov, arch in targets
                 ]
             )
         )
     else:
         results = []
-        for arch in unique_archs:
+        for prov, arch in targets:
             results.append(
                 await _run_compare_single(
-                    arch, request, message, owner, name, pinned_sha, payload
+                    prov, arch, request, message, owner, name, pinned_sha, payload
                 )
             )
 
@@ -699,10 +790,7 @@ async def chat_compare_stream(
     except GitHubError as error:
         _raise_for_github_error(error)
 
-    unique_archs: list[ToolArchitecture] = []
-    for arch in payload.architectures:
-        if arch not in unique_archs:
-            unique_archs.append(arch)
+    targets = _build_compare_targets(payload)
 
     async def event_generator() -> AsyncIterator[str]:
         wall_start = time.perf_counter()
@@ -712,14 +800,51 @@ async def chat_compare_stream(
                 "repo": f"{owner}/{name}",
                 "commit_sha": pinned_sha,
                 "parallel": payload.parallel,
-                "architectures": unique_archs,
+                "targets": [
+                    {
+                        "id": f"{prov}:{arch}",
+                        "provider": prov,
+                        "architecture": arch,
+                        "model": str(
+                            (request.app.state.providers.get(prov) or {}).get("model", "")
+                        ),
+                    }
+                    for prov, arch in targets
+                ],
             },
         )
 
         queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
 
-        async def run_one(arch: ToolArchitecture) -> None:
+        async def run_one(prov: Provider, arch: ToolArchitecture) -> None:
             started = time.perf_counter()
+            target_id = f"{prov}:{arch}"
+            bundle = request.app.state.providers.get(prov)
+            if bundle is None and prov == "ollama":
+                bundle = {
+                    "model": request.app.state.settings.llm_model,
+                    "repo_agents": request.app.state.repo_agents,
+                }
+            if bundle is None:
+                await queue.put(
+                    (
+                        "arch_event",
+                        {
+                            "target_id": target_id,
+                            "provider": prov,
+                            "architecture": arch,
+                            "kind": "error",
+                            "elapsed_ms": 0,
+                            "payload": {
+                                "status": 503,
+                                "detail": f"Provider '{prov}' is not configured. Set GROQ_API_KEY in backend/.env.",
+                            },
+                        },
+                    )
+                )
+                return
+
+            repo_agents = bundle["repo_agents"]  # type: ignore[index]
             context = RepoContext(
                 github_client=request.app.state.github_client,
                 owner=owner,
@@ -730,13 +855,11 @@ async def chat_compare_stream(
             )
             is_two_stage = arch in ("plan_execute", "hitl")
             selected_agent = (
-                request.app.state.repo_agents["executor"]
+                repo_agents["executor"]
                 if is_two_stage
-                else request.app.state.repo_agents[arch]
+                else repo_agents[arch]
             )
-            planner = (
-                request.app.state.repo_agents["planner"] if is_two_stage else None
-            )
+            planner = repo_agents["planner"] if is_two_stage else None
 
             try:
                 async for ev_name, ev_data in stream_agent_events(
@@ -753,6 +876,8 @@ async def chat_compare_stream(
                         (
                             "arch_event",
                             {
+                                "target_id": target_id,
+                                "provider": prov,
                                 "architecture": arch,
                                 "kind": ev_name,
                                 "elapsed_ms": elapsed_ms,
@@ -772,6 +897,8 @@ async def chat_compare_stream(
                     (
                         "arch_event",
                         {
+                            "target_id": target_id,
+                            "provider": prov,
                             "architecture": arch,
                             "kind": "error",
                             "elapsed_ms": elapsed_ms,
@@ -782,10 +909,10 @@ async def chat_compare_stream(
 
         async def orchestrate() -> None:
             if payload.parallel:
-                await asyncio.gather(*(run_one(arch) for arch in unique_archs))
+                await asyncio.gather(*(run_one(prov, arch) for prov, arch in targets))
             else:
-                for arch in unique_archs:
-                    await run_one(arch)
+                for prov, arch in targets:
+                    await run_one(prov, arch)
             await queue.put(None)
 
         task = asyncio.create_task(orchestrate())
@@ -810,4 +937,51 @@ async def chat_compare_stream(
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@app.post("/api/eval/judge")
+async def eval_judge(payload: JudgeRequest, request: Request) -> JudgeResponse:
+    bundle = request.app.state.providers.get(payload.judge_provider)
+    if bundle is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Judge provider '{payload.judge_provider}' is not configured.",
+        )
+
+    client = bundle["client"]  # type: ignore[index]
+    model = str(bundle["model"])
+
+    async def eval_one(cand: JudgeCandidateInput) -> EvaluatedCandidate:
+        verdict = None
+        judge_err: str | None = None
+        try:
+            verdict = await judge_answer(
+                client,  # type: ignore[arg-type]
+                model,
+                question=payload.question,
+                candidate_answer=cand.answer,
+                citations=cand.citations,
+                evidence_text=cand.evidence_text,
+                reference_answer=payload.reference_answer,
+            )
+        except (APIConnectionError, APIStatusError, ValueError, TypeError, RuntimeError) as error:
+            judge_err = str(error)
+
+        ref_for_bert = (payload.reference_answer or "").strip() or cand.evidence_text.strip()
+        bert = compute_bert_score(cand.answer, ref_for_bert) if ref_for_bert else None
+        return EvaluatedCandidate(
+            id=cand.id,
+            verdict=verdict,
+            bert_score=bert,
+            judge_error=judge_err,
+        )
+
+    results = list(await asyncio.gather(*(eval_one(c) for c in payload.candidates)))
+    bert_available = any(r.bert_score is not None for r in results)
+    return JudgeResponse(
+        judge_provider=payload.judge_provider,
+        judge_model=model,
+        bert_available=bert_available,
+        results=results,
     )

@@ -52,6 +52,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** Switch providers from the app and produce a small comparison table. Explain a concrete tradeoff using your observations. Label unavailable measurements so the comparison stays interpretable.
 
+**Status.** Complete and verified — `ttft_ms` and `UsageMetrics` are captured in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), `POST /api/chat/compare` and `/compare/stream` support **Ollama vs. Groq** comparisons in [`backend/app/main.py`](../backend/app/main.py), LLM-as-a-Judge + BERTScore/Token F1 live in [`backend/app/services/evaluator.py`](../backend/app/services/evaluator.py), and `/compare` renders TTFT, Tokens (`N/A` when unreported), cold/warm tags, Judge/F1 scores, and Markdown table export in [`frontend/src/features/compare/ComparePage.tsx`](../frontend/src/features/compare/ComparePage.tsx). See [`docs/learned-so-far.md`](./learned-so-far.md).
+
 ## Phase 5 · Measure answer quality and improve it
 
 **Objective.** Use repeatable evaluations to decide whether a change improves grounded answers.

@@ -6,7 +6,7 @@ RepoLens is a local AI engineering project. This first milestone connects a Vite
 
 - **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `POST /api/chat/stream` (live SSE), `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 8 preset experiments (`200`, `422`, `503`, GitHub tree/file, repo Q&A with tools), 5 selectable **Tool-calling architectures** (`single_agent`, `plan_execute`, `agents_as_tools`, `handoffs`, `hitl`), adjustable **Experiment knobs**, a live **Architecture path** flow diagram, expandable tool outputs, curl export, and session history.
 - **`/explorer` (Repository Explorer):** Chat-first multi-turn workspace backed by local SQLite (`backend/.repolens.db`) with saved sessions, filterable pinned file tree, line-numbered **Source viewer** (clicking chat citations opens files inline), Ollama/Groq provider switching, and clean stream abort recovery.
-- **`/compare` (Parallel Evaluation & Compare):** Runs multiple tool-calling architectures against the same pinned commit (`POST /api/chat/compare/stream`) with live SSE cards, KPI metrics, SVG bar charts, and interactive Human Eval scoring.
+- **`/compare` (Parallel Evaluation & Compare):** Runs multiple tool-calling architectures or **Ollama vs. Groq** against the same pinned commit (`POST /api/chat/compare/stream`) with live SSE cards, **TTFT**, **Tokens**, SVG bar charts, **LLM-as-a-Judge & BERTScore/Token F1** (`POST /api/eval/judge`), and one-click Markdown table export.
 - **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
 - **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, V1–V6 target stack, and all 5 tool-calling architectures.
 
@@ -52,8 +52,8 @@ Expect HTTP `200 OK` and a JSON object with an `answer` string. The first model 
 ## Docs
 
 - [Learning Roadmap](docs/learning-roadmap.md) — V1 build phases (Phase 0–6) and follow-up experiments.
-- [What I Learned So Far](docs/learned-so-far.md) — Running log of concepts, failure modes, and relative file links across Phases 0–2.
-- [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — SDK primitives unlocked so far (`@function_tool`, `RunContextWrapper`, `Runner.run_streamed()`, `RunConfig`) and remaining capabilities.
+- [What I Learned So Far](docs/learned-so-far.md) — Running log of concepts, failure modes, and relative file links across Phases 0–4.
+- [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — SDK primitives unlocked so far (`@function_tool`, `RunContextWrapper`, `Runner.run_streamed()`, `Usage`, `output_type`, `RunConfig`) and remaining capabilities.
 
 ## Checks
 

@@ -304,3 +304,33 @@ async def test_hitl_pauses_after_plan_and_resumes_with_approved_plan(monkeypatch
         )
         assert resumed.awaiting_approval is False
         assert resumed.answer == "Executed approved plan."
+
+
+@pytest.mark.anyio
+async def test_ask_repo_agent_extracts_usage_metrics(monkeypatch):
+    openai_client = repo_agent.AsyncOpenAI(api_key="test", base_url="http://localhost:11434/v1")
+    agent = create_repo_agent(openai_client, "qwen3:4b-instruct")
+
+    async def fake_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            new_items=[],
+            final_output="Done.",
+            context_wrapper=SimpleNamespace(
+                usage=SimpleNamespace(
+                    requests=2,
+                    input_tokens=150,
+                    output_tokens=40,
+                    total_tokens=190,
+                )
+            ),
+        )
+
+    monkeypatch.setattr(repo_agent.Runner, "run", fake_run)
+    async with httpx.AsyncClient() as gh_client:
+        ctx = RepoContext(github_client=gh_client, owner="octo", repo="demo", commit_sha="abc")
+        res = await ask_repo_agent(agent, "Hi", ctx)
+        assert res.usage is not None
+        assert res.usage.requests == 2
+        assert res.usage.input_tokens == 150
+        assert res.usage.output_tokens == 40
+        assert res.usage.total_tokens == 190

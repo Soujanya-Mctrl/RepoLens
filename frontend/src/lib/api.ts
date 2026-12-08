@@ -410,10 +410,22 @@ export async function executeChatStream(
   }
 }
 
+export interface UsageMetrics {
+  requests: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+}
+
 export interface CompareResultItem {
+  target_id: string;
   architecture: ToolArchitecture;
+  provider: Provider;
+  model: string;
   status: string;
   latency_ms: number;
+  ttft_ms?: number | null;
+  usage?: UsageMetrics | null;
   tool_call_count: number;
   citation_count: number;
   answer_chars: number;
@@ -489,12 +501,19 @@ export type CompareStreamEvent =
         repo: string;
         commit_sha: string;
         parallel: boolean;
-        architectures: ToolArchitecture[];
+        targets: Array<{
+          id: string;
+          provider: Provider;
+          architecture: ToolArchitecture;
+          model: string;
+        }>;
       };
     }
   | {
       event: "arch_event";
       data: {
+        target_id: string;
+        provider: Provider;
         architecture: ToolArchitecture;
         kind: "status" | "plan" | "tool_call" | "tool_output" | "text_delta" | "done" | "error";
         elapsed_ms: number;
@@ -508,6 +527,7 @@ export async function executeCompareStream(
     message: string;
     repo: string;
     commit?: string;
+    providers: Provider[];
     architectures: ToolArchitecture[];
     max_turns: number;
     temperature: number;
@@ -705,4 +725,55 @@ export async function fetchRepoFileJson(
     throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
   }
   return (await res.json()) as RepoFileResponse;
+}
+
+export interface JudgeVerdict {
+  factual_correctness: number;
+  citation_support: number;
+  hallucination_detected: boolean;
+  rationale: string;
+}
+
+export interface BertScoreResult {
+  precision: number;
+  recall: number;
+  f1: number;
+  method?: string;
+}
+
+export interface EvaluatedCandidate {
+  id: string;
+  verdict: JudgeVerdict | null;
+  bert_score: BertScoreResult | null;
+  judge_error: string | null;
+}
+
+export interface JudgeResponse {
+  judge_provider: Provider;
+  judge_model: string;
+  bert_available: boolean;
+  results: EvaluatedCandidate[];
+}
+
+export async function executeJudge(params: {
+  question: string;
+  reference_answer?: string;
+  judge_provider: Provider;
+  candidates: Array<{
+    id: string;
+    answer: string;
+    citations: string[];
+    evidence_text: string;
+  }>;
+}): Promise<JudgeResponse> {
+  const res = await fetch(`${apiOrigin}/api/eval/judge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
+  }
+  return (await res.json()) as JudgeResponse;
 }

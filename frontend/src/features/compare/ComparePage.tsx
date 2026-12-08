@@ -3,8 +3,12 @@ import {
   type CompareResponse,
   type CompareResultItem,
   type CompareStreamEvent,
+  type EvaluatedCandidate,
+  type Provider,
   type ToolArchitecture,
+  type UsageMetrics,
   executeCompareStream,
+  executeJudge,
 } from "../../lib/api";
 
 const ALL_ARCHITECTURES: Array<{ id: ToolArchitecture; label: string }> = [
@@ -12,6 +16,11 @@ const ALL_ARCHITECTURES: Array<{ id: ToolArchitecture; label: string }> = [
   { id: "plan_execute", label: "plan_execute" },
   { id: "agents_as_tools", label: "agents_as_tools" },
   { id: "handoffs", label: "handoffs" },
+];
+
+const ALL_PROVIDERS: Array<{ id: Provider; label: string }> = [
+  { id: "ollama", label: "Ollama (local)" },
+  { id: "groq", label: "Groq (cloud)" },
 ];
 
 const EVAL_PRESETS = [
@@ -37,19 +46,37 @@ const EVAL_PRESETS = [
   },
 ];
 
+type CompareAxis = "architectures" | "providers";
+type RunTag = "warm" | "cold-start";
 type HumanVerdict = "pass" | "partial" | "fail";
 
+function formatTargetLabel(item: CompareResultItem, axis: CompareAxis): string {
+  return axis === "providers"
+    ? `${item.provider}${item.model ? ` (${item.model})` : ""}`
+    : item.architecture;
+}
+
 export function ComparePage() {
+  const [compareAxis, setCompareAxis] = useState<CompareAxis>("architectures");
   const [selectedPresetId, setSelectedPresetId] = useState<string>(EVAL_PRESETS[0].id);
   const [repoSlug, setRepoSlug] = useState<string>(EVAL_PRESETS[0].repo);
   const [commitSha, setCommitSha] = useState<string>("");
   const [message, setMessage] = useState<string>(EVAL_PRESETS[0].question);
+
   const [selectedArchs, setSelectedArchs] = useState<ToolArchitecture[]>([
     "single_agent",
     "plan_execute",
     "agents_as_tools",
     "handoffs",
   ]);
+  const [singleProvider, setSingleProvider] = useState<Provider>("ollama");
+  const [selectedProviders, setSelectedProviders] = useState<Provider[]>([
+    "ollama",
+    "groq",
+  ]);
+  const [singleArch, setSingleArch] = useState<ToolArchitecture>("single_agent");
+  const [runTag, setRunTag] = useState<RunTag>("warm");
+
   const [parallel, setParallel] = useState<boolean>(true);
   const [maxTurns, setMaxTurns] = useState<number>(6);
   const [temperature, setTemperature] = useState<number>(0.2);
@@ -59,6 +86,15 @@ export function ComparePage() {
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [report, setReport] = useState<CompareResponse | null>(null);
   const [verdicts, setVerdicts] = useState<Record<string, HumanVerdict>>({});
+  const [copiedMd, setCopiedMd] = useState<boolean>(false);
+
+  const [referenceAnswer, setReferenceAnswer] = useState<string>("");
+  const [judgeProvider, setJudgeProvider] = useState<Provider>("ollama");
+  const [isJudging, setIsJudging] = useState<boolean>(false);
+  const [judgeError, setJudgeError] = useState<string>("");
+  const [judgeResults, setJudgeResults] = useState<Record<string, EvaluatedCandidate>>({});
+  const [bertAvailable, setBertAvailable] = useState<boolean | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -74,6 +110,15 @@ export function ComparePage() {
     });
   }
 
+  function toggleProvider(prov: Provider) {
+    setSelectedProviders((prev) => {
+      if (prev.includes(prov)) {
+        return prev.length > 1 ? prev.filter((item) => item !== prov) : prev;
+      }
+      return [...prev, prov];
+    });
+  }
+
   async function handleRun() {
     if (isRunning || !message.trim() || !repoSlug.trim()) return;
     abortRef.current?.abort();
@@ -83,52 +128,92 @@ export function ComparePage() {
     setIsRunning(true);
     setErrorMsg("");
     setVerdicts({});
+    setJudgeResults({});
+    setJudgeError("");
+    setBertAvailable(null);
 
-    const initialResults: CompareResultItem[] = selectedArchs.map((arch) => ({
-      architecture: arch,
-      status: "running",
-      latency_ms: 0,
-      tool_call_count: 0,
-      citation_count: 0,
-      answer_chars: 0,
-      has_citations: false,
-      answer: "",
-      plan: null,
-      tool_calls: [],
-      citations: [],
-      error: null,
-    }));
+    const activeProviders =
+      compareAxis === "providers" ? selectedProviders : [singleProvider];
+    const activeArchs =
+      compareAxis === "providers" ? [singleArch] : selectedArchs;
+
+    const initialTargets: CompareResultItem[] =
+      compareAxis === "providers"
+        ? activeProviders.map((prov) => ({
+            target_id: `${prov}:${singleArch}`,
+            architecture: singleArch,
+            provider: prov,
+            model: "",
+            status: "running",
+            latency_ms: 0,
+            ttft_ms: null,
+            usage: null,
+            tool_call_count: 0,
+            citation_count: 0,
+            answer_chars: 0,
+            has_citations: false,
+            answer: "",
+            plan: null,
+            tool_calls: [],
+            citations: [],
+            error: null,
+          }))
+        : activeArchs.map((arch) => ({
+            target_id: `${singleProvider}:${arch}`,
+            architecture: arch,
+            provider: singleProvider,
+            model: "",
+            status: "running",
+            latency_ms: 0,
+            ttft_ms: null,
+            usage: null,
+            tool_call_count: 0,
+            citation_count: 0,
+            answer_chars: 0,
+            has_citations: false,
+            answer: "",
+            plan: null,
+            tool_calls: [],
+            citations: [],
+            error: null,
+          }));
 
     setReport({
       repo: repoSlug.trim(),
       commit_sha: commitSha.trim(),
       parallel,
       total_wall_ms: 0,
-      results: initialResults,
+      results: initialTargets,
     });
 
     const handleStream = (ev: CompareStreamEvent) => {
       if (ev.event === "start") {
-        setReport((prev) =>
-          prev
-            ? {
-                ...prev,
-                repo: ev.data.repo,
-                commit_sha: ev.data.commit_sha,
-                parallel: ev.data.parallel,
-              }
-            : prev,
-        );
+        setReport((prev) => {
+          if (!prev) return prev;
+          const modelById = new Map(
+            ev.data.targets.map((t) => [t.id, t.model]),
+          );
+          return {
+            ...prev,
+            repo: ev.data.repo,
+            commit_sha: ev.data.commit_sha,
+            parallel: ev.data.parallel,
+            results: prev.results.map((r) => ({
+              ...r,
+              model: modelById.get(r.target_id) || r.model,
+            })),
+          };
+        });
       } else if (ev.event === "compare_done") {
         setReport((prev) =>
           prev ? { ...prev, total_wall_ms: ev.data.total_wall_ms } : prev,
         );
       } else if (ev.event === "arch_event") {
-        const { architecture, kind, elapsed_ms, payload } = ev.data;
+        const { target_id, kind, elapsed_ms, payload } = ev.data;
         setReport((prev) => {
           if (!prev) return prev;
           const nextResults = prev.results.map((item) => {
-            if (item.architecture !== architecture) return item;
+            if (item.target_id !== target_id) return item;
             if (kind === "plan") {
               return {
                 ...item,
@@ -175,6 +260,7 @@ export function ComparePage() {
               return {
                 ...item,
                 latency_ms: elapsed_ms,
+                ttft_ms: item.ttft_ms ?? elapsed_ms,
                 answer: nextAnswer,
                 answer_chars: nextAnswer.length,
               };
@@ -187,10 +273,20 @@ export function ComparePage() {
               const finalCitations = Array.isArray(payload.citations)
                 ? payload.citations.filter((c): c is string => typeof c === "string")
                 : item.citations;
+              const usage =
+                payload.usage && typeof payload.usage === "object"
+                  ? (payload.usage as UsageMetrics)
+                  : item.usage;
+              const ttft =
+                typeof payload.ttft_ms === "number"
+                  ? payload.ttft_ms
+                  : item.ttft_ms;
               return {
                 ...item,
                 status: "ok",
                 latency_ms: elapsed_ms,
+                ttft_ms: ttft,
+                usage,
                 answer,
                 answer_chars: answer.length,
                 plan: typeof payload.plan === "string" ? payload.plan : item.plan,
@@ -211,7 +307,11 @@ export function ComparePage() {
             }
             return { ...item, latency_ms: elapsed_ms };
           });
-          return { ...prev, total_wall_ms: Math.max(prev.total_wall_ms, elapsed_ms), results: nextResults };
+          return {
+            ...prev,
+            total_wall_ms: Math.max(prev.total_wall_ms, elapsed_ms),
+            results: nextResults,
+          };
         });
       }
     };
@@ -221,7 +321,8 @@ export function ComparePage() {
         message: message.trim(),
         repo: repoSlug.trim(),
         commit: commitSha.trim() || undefined,
-        architectures: selectedArchs,
+        providers: activeProviders,
+        architectures: activeArchs,
         max_turns: maxTurns,
         temperature,
         max_file_lines: maxFileLines,
@@ -240,6 +341,71 @@ export function ComparePage() {
       setErrorMsg(res.detail);
       setReport(null);
     }
+  }
+
+  async function handleRunJudge() {
+    if (!report || isJudging) return;
+    const candidates = report.results
+      .filter((r) => r.status === "ok" && r.answer.trim())
+      .map((r) => ({
+        id: r.target_id,
+        answer: r.answer,
+        citations: r.citations,
+        evidence_text: r.tool_calls
+          .map((c) => c.output || c.output_preview)
+          .filter(Boolean)
+          .join("\n\n"),
+      }));
+
+    if (candidates.length === 0) return;
+
+    setIsJudging(true);
+    setJudgeError("");
+    try {
+      const res = await executeJudge({
+        question: message.trim(),
+        reference_answer: referenceAnswer.trim() || undefined,
+        judge_provider: judgeProvider,
+        candidates,
+      });
+      const map: Record<string, EvaluatedCandidate> = {};
+      for (const item of res.results) {
+        map[item.id] = item;
+      }
+      setJudgeResults(map);
+      setBertAvailable(res.bert_available);
+    } catch (err) {
+      setJudgeError(err instanceof Error ? err.message : "Evaluation failed.");
+    } finally {
+      setIsJudging(false);
+    }
+  }
+
+  function handleCopyMarkdown() {
+    if (!report) return;
+    const header =
+      "| Target | Model | Run | Status | TTFT (ms) | Latency (ms) | Tools | Citations | Tokens | Judge (F/C) | BERT F1 |\n" +
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+    const rows = report.results.map((r) => {
+      const j = judgeResults[r.target_id];
+      const judgeStr = j?.verdict
+        ? `${j.verdict.factual_correctness}/5 · ${j.verdict.citation_support}/5`
+        : "N/A";
+      const bertStr = j?.bert_score ? j.bert_score.f1.toFixed(3) : "N/A";
+      const tokStr =
+        r.usage?.total_tokens !== null && r.usage?.total_tokens !== undefined
+          ? String(r.usage.total_tokens)
+          : "N/A";
+      const ttftStr =
+        r.ttft_ms !== null && r.ttft_ms !== undefined ? String(r.ttft_ms) : "N/A";
+      const tag = r.provider === "ollama" ? runTag : "cloud";
+      return `| ${r.provider}:${r.architecture} | ${r.model || "N/A"} | ${tag} | ${r.status} | ${ttftStr} | ${r.latency_ms} | ${r.tool_call_count} | ${r.citation_count} | ${tokStr} | ${judgeStr} | ${bertStr} |`;
+    });
+    const md = `**Repo:** \`${report.repo}\` @ \`${report.commit_sha.slice(0, 10)}\`\n**Prompt:** ${message.trim()}\n\n${header}\n${rows.join("\n")}`;
+    void navigator.clipboard?.writeText(md).then(() => {
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 1800);
+    });
   }
 
   const results = report?.results ?? [];
@@ -274,14 +440,34 @@ export function ComparePage() {
       <div className="intro">
         <h1>Parallel Evaluation &amp; Compare</h1>
         <p>
-          Run the same repository question across multiple tool-calling
-          architectures in parallel, then compare latency, tool efficiency, and
-          citations.
+          Compare tool-calling architectures or local Ollama vs. cloud Groq
+          under identical pinned commits—with TTFT, token usage, LLM-as-a-Judge,
+          and BERTScore.
         </p>
       </div>
 
       <div className="roadmap">
         <aside className="phases" aria-label="Evaluation configuration">
+          <h2>Compare axis</h2>
+          <div className="axis-switch">
+            <button
+              type="button"
+              className="verdict-btn"
+              data-active={compareAxis === "architectures"}
+              onClick={() => setCompareAxis("architectures")}
+            >
+              Architectures
+            </button>
+            <button
+              type="button"
+              className="verdict-btn"
+              data-active={compareAxis === "providers"}
+              onClick={() => setCompareAxis("providers")}
+            >
+              Ollama vs Groq
+            </button>
+          </div>
+
           <h2>Eval presets</h2>
           <ol>
             {EVAL_PRESETS.map((preset, idx) => (
@@ -304,20 +490,82 @@ export function ComparePage() {
             ))}
           </ol>
 
+          {compareAxis === "architectures" ? (
+            <>
+              <div className="contract-box">
+                <h3>Provider</h3>
+                <select
+                  className="knob-select"
+                  value={singleProvider}
+                  onChange={(e) => setSingleProvider(e.target.value as Provider)}
+                >
+                  {ALL_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Architectures</h3>
+                <div className="arch-checks">
+                  {ALL_ARCHITECTURES.map((arch) => (
+                    <label key={arch.id} className="stream-toggle">
+                      <input
+                        type="checkbox"
+                        checked={selectedArchs.includes(arch.id)}
+                        onChange={() => toggleArch(arch.id)}
+                      />
+                      {arch.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="contract-box">
+                <h3>Providers</h3>
+                <div className="arch-checks">
+                  {ALL_PROVIDERS.map((prov) => (
+                    <label key={prov.id} className="stream-toggle">
+                      <input
+                        type="checkbox"
+                        checked={selectedProviders.includes(prov.id)}
+                        onChange={() => toggleProvider(prov.id)}
+                      />
+                      {prov.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="contract-box">
+                <h3>Fixed architecture</h3>
+                <select
+                  className="knob-select"
+                  value={singleArch}
+                  onChange={(e) => setSingleArch(e.target.value as ToolArchitecture)}
+                >
+                  {ALL_ARCHITECTURES.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+
           <div className="contract-box">
-            <h3>Architectures</h3>
-            <div className="arch-checks">
-              {ALL_ARCHITECTURES.map((arch) => (
-                <label key={arch.id} className="stream-toggle">
-                  <input
-                    type="checkbox"
-                    checked={selectedArchs.includes(arch.id)}
-                    onChange={() => toggleArch(arch.id)}
-                  />
-                  {arch.label}
-                </label>
-              ))}
-            </div>
+            <h3>Ollama run tag</h3>
+            <select
+              className="knob-select"
+              value={runTag}
+              onChange={(e) => setRunTag(e.target.value as RunTag)}
+            >
+              <option value="warm">warm (model loaded)</option>
+              <option value="cold-start">cold-start</option>
+            </select>
           </div>
 
           <div className="contract-box">
@@ -337,7 +585,10 @@ export function ComparePage() {
           <section className="lesson" aria-labelledby="compare-composer-title">
             <div className="lesson-heading">
               <p className="lesson-position">
-                POST /api/chat/compare · {selectedArchs.length} architectures
+                POST /api/chat/compare/stream ·{" "}
+                {compareAxis === "providers"
+                  ? `${selectedProviders.join(" vs ")} (${singleArch})`
+                  : `${selectedArchs.length} architectures (${singleProvider})`}
               </p>
               <h2 id="compare-composer-title">Benchmark prompt</h2>
             </div>
@@ -430,7 +681,7 @@ export function ComparePage() {
                 onClick={() => void handleRun()}
               >
                 {isRunning
-                  ? `Running ${selectedArchs.length} architectures...`
+                  ? "Running comparison..."
                   : `Run ${parallel ? "Parallel" : "Sequential"} Comparison`}
               </button>
               {isRunning && (
@@ -465,6 +716,13 @@ export function ComparePage() {
                       Metrics &amp; Graphs
                     </h2>
                   </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleCopyMarkdown}
+                  >
+                    {copiedMd ? "Copied Markdown" : "Copy Markdown table"}
+                  </button>
                 </div>
 
                 <div className="kpi-grid">
@@ -475,12 +733,16 @@ export function ComparePage() {
                   </div>
                   <div className="kpi-card">
                     <span>Fastest</span>
-                    <strong>{fastest ? fastest.architecture : "—"}</strong>
+                    <strong>
+                      {fastest ? formatTargetLabel(fastest, compareAxis) : "—"}
+                    </strong>
                     <small>{fastest ? `${fastest.latency_ms} ms` : ""}</small>
                   </div>
                   <div className="kpi-card">
                     <span>Most cited</span>
-                    <strong>{mostCited ? mostCited.architecture : "—"}</strong>
+                    <strong>
+                      {mostCited ? formatTargetLabel(mostCited, compareAxis) : "—"}
+                    </strong>
                     <small>
                       {mostCited ? `${mostCited.citation_count} source(s)` : ""}
                     </small>
@@ -507,22 +769,24 @@ export function ComparePage() {
                         const y = 14 + idx * 42;
                         const barWidth = Math.max(
                           6,
-                          Math.round((item.latency_ms / maxLatency) * 210),
+                          Math.round((item.latency_ms / maxLatency) * 200),
                         );
                         return (
-                          <g key={item.architecture}>
+                          <g key={item.target_id}>
                             <text x="6" y={y + 18} className="svg-sub">
-                              {item.architecture}
+                              {compareAxis === "providers"
+                                ? item.provider
+                                : item.architecture}
                             </text>
                             <rect
-                              x="132"
+                              x="136"
                               y={y + 4}
                               width={barWidth}
                               height="20"
                               fill={item.status === "ok" ? "#c6ff4a" : "#ff6b6b"}
                             />
                             <text
-                              x={138 + barWidth}
+                              x={142 + barWidth}
                               y={y + 18}
                               className="svg-sub"
                             >
@@ -545,35 +809,37 @@ export function ComparePage() {
                         const y = 12 + idx * 42;
                         const toolW = Math.max(
                           4,
-                          Math.round((item.tool_call_count / maxCount) * 200),
+                          Math.round((item.tool_call_count / maxCount) * 190),
                         );
                         const citeW = Math.max(
                           4,
-                          Math.round((item.citation_count / maxCount) * 200),
+                          Math.round((item.citation_count / maxCount) * 190),
                         );
                         return (
-                          <g key={item.architecture}>
+                          <g key={item.target_id}>
                             <text x="6" y={y + 18} className="svg-sub">
-                              {item.architecture}
+                              {compareAxis === "providers"
+                                ? item.provider
+                                : item.architecture}
                             </text>
                             <rect
-                              x="132"
+                              x="136"
                               y={y + 3}
                               width={toolW}
                               height="10"
                               fill="#c6ff4a"
                             />
-                            <text x={138 + toolW} y={y + 12} className="svg-caption">
+                            <text x={142 + toolW} y={y + 12} className="svg-caption">
                               {item.tool_call_count} tools
                             </text>
                             <rect
-                              x="132"
+                              x="136"
                               y={y + 16}
                               width={citeW}
                               height="10"
                               fill="#eff0e9"
                             />
-                            <text x={138 + citeW} y={y + 25} className="svg-caption">
+                            <text x={142 + citeW} y={y + 25} className="svg-caption">
                               {item.citation_count} cites
                             </text>
                           </g>
@@ -583,153 +849,233 @@ export function ComparePage() {
                   </div>
                 </div>
 
+                <div className="knobs-panel">
+                  <div className="knobs-header">
+                    <h3>LLM-as-a-Judge &amp; BERTScore</h3>
+                    <div className="knobs-header-actions">
+                      <select
+                        className="knob-select"
+                        aria-label="Judge provider"
+                        value={judgeProvider}
+                        onChange={(e) => setJudgeProvider(e.target.value as Provider)}
+                      >
+                        <option value="ollama">Judge: Ollama</option>
+                        <option value="groq">Judge: Groq</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={isJudging || isRunning || okResults.length === 0}
+                        onClick={() => void handleRunJudge()}
+                      >
+                        {isJudging ? "Judging..." : "Run Judge & BERTScore"}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    className="tree-filter"
+                    value={referenceAnswer}
+                    onChange={(e) => setReferenceAnswer(e.target.value)}
+                    placeholder="Optional reference answer for BERTScore & Judge (defaults to retrieved file evidence)..."
+                  />
+                  {judgeError && <p className="validation-hint">{judgeError}</p>}
+                  {bertAvailable === false && (
+                    <p className="tree-meta">
+                      Using lightweight Token F1 fallback (install <code>bert-score</code> in your own PowerShell with <code>UV_CONCURRENT_DOWNLOADS=1</code> for neural BERTScore).
+                    </p>
+                  )}
+                </div>
+
                 <div className="eval-table-wrap">
                   <table className="eval-table">
                     <thead>
                       <tr>
-                        <th>Architecture</th>
+                        <th>Target</th>
+                        <th>Model</th>
                         <th>Status</th>
+                        <th>TTFT</th>
                         <th>Latency</th>
                         <th>Tools</th>
-                        <th>Citations</th>
-                        <th>Chars</th>
-                        <th>Human Eval</th>
+                        <th>Cites</th>
+                        <th>Tokens</th>
+                        <th>Judge (F/C)</th>
+                        <th>BERT F1</th>
+                        <th>Human</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {results.map((item) => (
-                        <tr key={item.architecture}>
-                          <td>
-                            <strong>{item.architecture}</strong>
-                          </td>
-                          <td>
-                            <span
-                              className="status-badge inline"
-                              data-tone={
-                                item.status === "ok"
-                                  ? "ok"
-                                  : item.status === "running"
-                                    ? "warn"
-                                    : "error"
-                              }
-                            >
-                              {item.status}
-                            </span>
-                          </td>
-                          <td>{item.latency_ms} ms</td>
-                          <td>{item.tool_call_count}</td>
-                          <td>{item.citation_count}</td>
-                          <td>{item.answer_chars}</td>
-                          <td>
-                            <div className="verdict-group">
-                              {(["pass", "partial", "fail"] as HumanVerdict[]).map(
-                                (v) => (
-                                  <button
-                                    key={v}
-                                    type="button"
-                                    className="verdict-btn"
-                                    data-active={verdicts[item.architecture] === v}
-                                    onClick={() =>
-                                      setVerdicts((prev) => ({
-                                        ...prev,
-                                        [item.architecture]: v,
-                                      }))
-                                    }
-                                  >
-                                    {v}
-                                  </button>
-                                ),
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                      {results.map((item) => {
+                        const j = judgeResults[item.target_id];
+                        return (
+                          <tr key={item.target_id}>
+                            <td>
+                              <strong>{item.provider}:{item.architecture}</strong>
+                            </td>
+                            <td>{item.model || "N/A"}</td>
+                            <td>
+                              <span
+                                className="status-badge inline"
+                                data-tone={
+                                  item.status === "ok"
+                                    ? "ok"
+                                    : item.status === "running"
+                                      ? "warn"
+                                      : "error"
+                                }
+                              >
+                                {item.status}
+                              </span>
+                            </td>
+                            <td>{item.ttft_ms != null ? `${item.ttft_ms} ms` : "N/A"}</td>
+                            <td>{item.latency_ms} ms</td>
+                            <td>{item.tool_call_count}</td>
+                            <td>{item.citation_count}</td>
+                            <td>
+                              {item.usage?.total_tokens != null
+                                ? item.usage.total_tokens
+                                : "N/A"}
+                            </td>
+                            <td>
+                              {j?.verdict
+                                ? `${j.verdict.factual_correctness}/5 · ${j.verdict.citation_support}/5`
+                                : "N/A"}
+                            </td>
+                            <td>
+                              {j?.bert_score
+                                ? `${j.bert_score.f1.toFixed(3)}${j.bert_score.method === "token_f1" ? " (tok)" : ""}`
+                                : "N/A"}
+                            </td>
+                            <td>
+                              <div className="verdict-group">
+                                {(["pass", "partial", "fail"] as HumanVerdict[]).map(
+                                  (v) => (
+                                    <button
+                                      key={v}
+                                      type="button"
+                                      className="verdict-btn"
+                                      data-active={verdicts[item.target_id] === v}
+                                      onClick={() =>
+                                        setVerdicts((prev) => ({
+                                          ...prev,
+                                          [item.target_id]: v,
+                                        }))
+                                      }
+                                    >
+                                      {v}
+                                    </button>
+                                  ),
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </section>
 
               <div className="compare-cards">
-                {results.map((item: CompareResultItem) => (
-                  <section className="lesson" key={item.architecture}>
-                    <div className="response-header">
-                      <div>
-                        <p className="lesson-position">
-                          {item.latency_ms} ms · {item.tool_call_count} tools ·{" "}
-                          {item.citation_count} citations
-                        </p>
-                        <h3 className="compare-card-title">{item.architecture}</h3>
+                {results.map((item: CompareResultItem) => {
+                  const j = judgeResults[item.target_id];
+                  return (
+                    <section className="lesson" key={item.target_id}>
+                      <div className="response-header">
+                        <div>
+                          <p className="lesson-position">
+                            {item.provider} ({item.model || "N/A"}) · TTFT{" "}
+                            {item.ttft_ms != null ? `${item.ttft_ms} ms` : "N/A"} ·{" "}
+                            {item.latency_ms} ms · {item.tool_call_count} tools ·{" "}
+                            {item.citation_count} citations
+                          </p>
+                          <h3 className="compare-card-title">{item.architecture}</h3>
+                        </div>
+                        <span
+                          className="status-badge"
+                          data-tone={
+                            item.status === "ok"
+                              ? "ok"
+                              : item.status === "running"
+                                ? "warn"
+                                : "error"
+                          }
+                        >
+                          {item.status.toUpperCase()}
+                        </span>
                       </div>
-                      <span
-                        className="status-badge"
-                        data-tone={
-                          item.status === "ok"
-                            ? "ok"
-                            : item.status === "running"
-                              ? "warn"
-                              : "error"
-                        }
-                      >
-                        {item.status.toUpperCase()}
-                      </span>
-                    </div>
 
-                    {item.error ? (
-                      <div className="checkpoint" data-tone="error">
-                        <h3>Error</h3>
-                        <p>{item.error}</p>
-                      </div>
-                    ) : (
-                      <div className="checkpoint">
-                        <h3>{item.status === "running" ? "Generating..." : "Answer"}</h3>
-                        <p className="answer-body">
-                          {item.answer || (item.status === "running" ? "Waiting for tokens / tool calls..." : "")}
-                        </p>
-                      </div>
-                    )}
+                      {item.error ? (
+                        <div className="checkpoint" data-tone="error">
+                          <h3>Error</h3>
+                          <p>{item.error}</p>
+                        </div>
+                      ) : (
+                        <div className="checkpoint">
+                          <h3>{item.status === "running" ? "Generating..." : "Answer"}</h3>
+                          <p className="answer-body">
+                            {item.answer || (item.status === "running" ? "Waiting for tokens / tool calls..." : "")}
+                          </p>
+                        </div>
+                      )}
 
-                    {item.plan && (
-                      <details className="payload-preview">
-                        <summary>Investigation plan</summary>
-                        <pre>
-                          <code>{item.plan}</code>
-                        </pre>
-                      </details>
-                    )}
+                      {j?.verdict && (
+                        <div className="trace-panel">
+                          <h3>
+                            LLM Judge · Factual {j.verdict.factual_correctness}/5 ·
+                            Citations {j.verdict.citation_support}/5 ·{" "}
+                            {j.verdict.hallucination_detected ? "Hallucination flagged" : "Grounded"}
+                            {j.bert_score
+                              ? ` · ${j.bert_score.method === "token_f1" ? "Token F1" : "BERT F1"} ${j.bert_score.f1.toFixed(3)}`
+                              : ""}
+                          </h3>
+                          <p className="trace-preview">{j.verdict.rationale}</p>
+                        </div>
+                      )}
 
-                    {item.tool_calls.length > 0 && (
-                      <details className="payload-preview">
-                        <summary>Tool calls ({item.tool_calls.length})</summary>
-                        <ol className="trace-list">
-                          {item.tool_calls.map((c, idx) => (
-                            <li key={`${c.name}-${idx}`}>
-                              <div className="trace-top">
-                                <strong>{idx + 1}. {c.name}</strong>
-                                <code>{c.arguments}</code>
-                              </div>
-                              <p className="trace-preview">{c.output_preview}</p>
-                            </li>
-                          ))}
-                        </ol>
-                      </details>
-                    )}
+                      {item.plan && (
+                        <details className="payload-preview">
+                          <summary>Investigation plan</summary>
+                          <pre>
+                            <code>{item.plan}</code>
+                          </pre>
+                        </details>
+                      )}
 
-                    {item.citations.length > 0 && (
-                      <details className="payload-preview" open>
-                        <summary>Citations ({item.citations.length})</summary>
-                        <ul className="citation-list">
-                          {item.citations.map((url) => (
-                            <li key={url}>
-                              <a href={url} target="_blank" rel="noreferrer">
-                                {url.replace("https://github.com/", "")}
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                  </section>
-                ))}
+                      {item.tool_calls.length > 0 && (
+                        <details className="payload-preview">
+                          <summary>Tool calls ({item.tool_calls.length})</summary>
+                          <ol className="trace-list">
+                            {item.tool_calls.map((c, idx) => (
+                              <li key={`${c.name}-${idx}`}>
+                                <div className="trace-top">
+                                  <strong>{idx + 1}. {c.name}</strong>
+                                  <code>{c.arguments}</code>
+                                </div>
+                                <p className="trace-preview">{c.output_preview}</p>
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      )}
+
+                      {item.citations.length > 0 && (
+                        <details className="payload-preview" open>
+                          <summary>Citations ({item.citations.length})</summary>
+                          <ul className="citation-list">
+                            {item.citations.map((url) => (
+                              <li key={url}>
+                                <a href={url} target="_blank" rel="noreferrer">
+                                  {url.replace("https://github.com/", "")}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             </>
           )}

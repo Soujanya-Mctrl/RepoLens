@@ -349,10 +349,83 @@ def test_sessions_crud_and_chat_persistence(client, monkeypatch, tmp_path):
     assert client.get(f"/api/sessions/{sid}").status_code == 404
 
 
-def test_unconfigured_groq_provider_returns_503(client):
+def test_unconfigured_groq_provider_returns_503(client, monkeypatch):
+    monkeypatch.delitem(client.app.state.providers, "groq", raising=False)
     res = client.post(
         "/api/chat",
         json={"message": "Hello", "provider": "groq"},
     )
     assert res.status_code == 503
     assert "GROQ_API_KEY" in res.json()["detail"]
+
+
+def test_chat_compare_providers_handles_unconfigured_groq(client, monkeypatch):
+    monkeypatch.delitem(client.app.state.providers, "groq", raising=False)
+
+    async def fake_resolve(_client, owner, repo):
+        return "main", "pin999"
+
+    async def fake_ask_repo(agent, _message, context, **_kwargs):
+        return AgentRunResult(
+            answer="Local answer",
+            commit_sha=context.commit_sha,
+            tool_calls=[],
+            citations=[],
+        )
+
+    monkeypatch.setattr(main, "resolve_default_branch_commit", fake_resolve)
+    monkeypatch.setattr(main, "ask_repo_agent", fake_ask_repo)
+
+    res = client.post(
+        "/api/chat/compare",
+        json={
+            "message": "Explain",
+            "repo": "pallets/click",
+            "providers": ["ollama", "groq"],
+            "architectures": ["single_agent"],
+            "parallel": True,
+        },
+    )
+    assert res.status_code == 200
+    items = res.json()["results"]
+    assert len(items) == 2
+    assert items[0]["provider"] == "ollama"
+    assert items[0]["status"] == "ok"
+    assert items[1]["provider"] == "groq"
+    assert items[1]["status"] == "error"
+    assert "GROQ_API_KEY" in items[1]["error"]
+
+
+def test_eval_judge_endpoint(client, monkeypatch):
+    from app.services.evaluator import JudgeVerdict
+
+    async def fake_judge(*_args, **_kwargs):
+        return JudgeVerdict(
+            factual_correctness=4,
+            citation_support=5,
+            hallucination_detected=False,
+            rationale="Accurate and cited.",
+        )
+
+    monkeypatch.setattr(main, "judge_answer", fake_judge)
+    monkeypatch.setattr(main, "compute_bert_score", lambda *_a: None)
+
+    res = client.post(
+        "/api/eval/judge",
+        json={
+            "question": "What build backend?",
+            "judge_provider": "ollama",
+            "candidates": [
+                {
+                    "id": "ollama:single_agent",
+                    "answer": "flit_core",
+                    "citations": ["https://github.com/pallets/click/blob/abc/pyproject.toml"],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["judge_provider"] == "ollama"
+    assert body["bert_available"] is False
+    assert body["results"][0]["verdict"]["factual_correctness"] == 4

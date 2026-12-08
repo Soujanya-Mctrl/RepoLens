@@ -78,3 +78,21 @@ A running engineering log of the concepts, failure modes, and architecture decis
    - Built `/explorer` with a chat-first layout, optimistic user turns, starter prompt chips, filterable pinned file tree, auto-scrolling Source viewer (clicking a chat citation opens the file inline), and optional `GROQ_API_KEY` cloud provider switching alongside local Ollama.
    - Learned to isolate sidebar button styles inside `.explorer-layout` so shared `.phases button` grid rules from `/learn` don't squeeze file paths into `2ch` columns.
    - Files: [`frontend/src/features/explorer/ExplorerPage.tsx`](../frontend/src/features/explorer/ExplorerPage.tsx), [`frontend/src/style.css`](../frontend/src/style.css), [`backend/app/config.py`](../backend/app/config.py)
+
+---
+
+## Phase 4 · Compare Local & Cloud Inference + LLM Judge / Similarity
+
+1. **Streaming TTFT & token usage telemetry**
+   - Captured **Time to First Token (`ttft_ms`)** on the first `text_delta` in `stream_agent_events()` and extracted `requests`, `input_tokens`, `output_tokens`, and `total_tokens` from `result.context_wrapper.usage`—explicitly preserving `None` (`N/A` in the UI) when a provider/stream does not report usage.
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/tests/test_repo_agent.py`](../backend/tests/test_repo_agent.py)
+
+2. **Local Ollama vs. Cloud Groq tradeoffs & model discovery**
+   - Wired `provider: "ollama" | "groq"` into `/explorer` and `/compare` (with `warm` vs. `cold-start` run tagging and one-click Markdown table export).
+   - Learned to query `/openai/v1/models` on Groq when a default model returns `404` (`qwen/qwen3.8-27b` enabled on the key vs. `llama-3.3-70b-versatile`) and to isolate unconfigured-provider tests from real `.env` keys via `monkeypatch.delitem`.
+   - Files: [`backend/app/main.py`](../backend/app/main.py), [`backend/.env.example`](../backend/.env.example), [`backend/tests/test_api.py`](../backend/tests/test_api.py), [`frontend/src/features/compare/ComparePage.tsx`](../frontend/src/features/compare/ComparePage.tsx)
+
+3. **LLM-as-a-Judge & BERTScore / Token F1 fallback**
+   - Built `POST /api/eval/judge` using an OpenAI Agents SDK judge (`output_type=JudgeVerdict` with JSON-parse fallback for smaller local models) scoring `factual_correctness` (`1–5`), `citation_support` (`1–5`), and `hallucination_detected`.
+   - Added `compute_bert_score()` using optional `bert-score` (`[eval]` extra) with an automatic lightweight **Token F1** fallback (`method="token_f1"`) when `torch`/`bert-score` is not installed.
+   - Files: [`backend/app/services/evaluator.py`](../backend/app/services/evaluator.py), [`backend/tests/test_evaluator.py`](../backend/tests/test_evaluator.py), [`backend/pyproject.toml`](../backend/pyproject.toml)

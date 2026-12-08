@@ -1545,3 +1545,16 @@ a {
   overflow-y: auto;
   padding-right: 0.25rem;
 }
+
+.axis-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+
+.axis-switch .verdict-btn {
+  padding: 0.45rem 0.5rem;
+  font-size: 0.8rem;
+  text-align: center;
+}
