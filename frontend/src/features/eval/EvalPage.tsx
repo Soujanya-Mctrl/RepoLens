@@ -27,6 +27,70 @@ function computeP95(latencies: number[]): number {
   return sorted[idx];
 }
 
+function formatRunMarkdown(run: BenchmarkRunDetail): string {
+  const s = run.summary;
+  const p95 = computeP95(run.results.map((r) => r.latency_ms));
+  const totalTools = run.results.reduce((acc, r) => acc + r.tool_call_count, 0);
+  const lines: string[] = [
+    `# RepoLens Eval: ${s.label}`,
+    "",
+    `- **Run ID:** \`${s.id}\``,
+    `- **Provider / Model:** ${s.provider} (\`${s.model}\`)`,
+    `- **Architecture:** \`${s.architecture}\``,
+    `- **Config:** cache=${String(s.cache_enabled)} · max_file_lines=${s.max_file_lines}`,
+    `- **Questions:** ${s.question_count}`,
+    `- **Factual Score:** ${Math.round(s.avg_factual_score * 100)}%`,
+    `- **Citation Score:** ${Math.round(s.avg_citation_score * 100)}%`,
+    `- **Avg / P95 Latency:** ${s.avg_latency_ms} ms / ${p95} ms`,
+    `- **Tools / Cache Hits:** ${totalTools} / ${s.total_cache_hits}`,
+    "",
+    "## Summary",
+    "",
+    "| ID | Category | Factual | Citation | Tools | Cache | Latency |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ...run.results.map(
+      (r) =>
+        `| ${r.id} | ${r.category} | ${Math.round(r.factual_score * 100)}% | ${Math.round(r.citation_score * 100)}% | ${r.tool_call_count} | ${r.cache_hits} | ${r.latency_ms} ms |`,
+    ),
+    "",
+    "## Question Details",
+    "",
+  ];
+
+  for (const r of run.results) {
+    lines.push(
+      `### ${r.id} (${r.category}) — ${r.question}`,
+      "",
+      `- **Factual:** ${Math.round(r.factual_score * 100)}% · **Citation:** ${Math.round(r.citation_score * 100)}% · **Tools:** ${r.tool_call_count} · **Latency:** ${r.latency_ms} ms`,
+      `- **Expected facts:** ${r.expected_facts.join(", ") || "(none)"}`,
+      `- **Expected paths:** ${r.expected_paths.join(", ") || "(none — unanswerable)"}`,
+    );
+    if (r.citations.length > 0) {
+      lines.push(`- **Citations:** ${r.citations.join(", ")}`);
+    }
+    if (r.judge_rationale) {
+      lines.push(
+        `- **LLM Judge (${r.judge_factual}/5 · ${r.judge_citation}/5):** ${r.judge_rationale}`,
+      );
+    }
+    lines.push("", r.error ? `**Error:** ${r.error}` : r.answer, "");
+  }
+
+  return lines.join("\n");
+}
+
+function downloadTextFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function EvalPage() {
   const [dataset, setDataset] = useState<EvalDataset | null>(null);
   const [runs, setRuns] = useState<BenchmarkRunSummary[]>([]);
@@ -54,6 +118,7 @@ export function EvalPage() {
     question: string;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [copiedKind, setCopiedKind] = useState<"json" | "md" | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -73,6 +138,45 @@ export function EvalPage() {
       setActiveRun(latest);
       setExperimentId(savedRuns[0].id);
       setBaselineId(savedRuns[savedRuns.length - 1].id);
+    }
+  }
+
+  async function handleCopyRun(kind: "json" | "md") {
+    if (!activeRun) return;
+    const text =
+      kind === "json"
+        ? JSON.stringify(activeRun, null, 2)
+        : formatRunMarkdown(activeRun);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKind(kind);
+      window.setTimeout(() => {
+        setCopiedKind((prev) => (prev === kind ? null : prev));
+      }, 1800);
+    } catch {
+      setErrorMsg("Clipboard access denied; use Download JSON or Download MD instead.");
+    }
+  }
+
+  function handleDownloadRun(kind: "json" | "md") {
+    if (!activeRun) return;
+    const slug = (activeRun.summary.label || activeRun.summary.id)
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const base = `repolens-eval-${slug || activeRun.summary.id}`;
+    if (kind === "json") {
+      downloadTextFile(
+        `${base}.json`,
+        JSON.stringify(activeRun, null, 2),
+        "application/json",
+      );
+    } else {
+      downloadTextFile(
+        `${base}.md`,
+        formatRunMarkdown(activeRun),
+        "text/markdown;charset=utf-8",
+      );
     }
   }
 
@@ -658,14 +762,44 @@ export function EvalPage() {
                     Observability: {activeRun.summary.label}
                   </h2>
                 </div>
-                <label className="stream-toggle">
-                  <input
-                    type="checkbox"
-                    checked={onlyFailures}
-                    onChange={(e) => setOnlyFailures(e.target.checked)}
-                  />
-                  Show failures only
-                </label>
+                <div className="knobs-header-actions">
+                  <label className="stream-toggle">
+                    <input
+                      type="checkbox"
+                      checked={onlyFailures}
+                      onChange={(e) => setOnlyFailures(e.target.checked)}
+                    />
+                    Show failures only
+                  </label>
+                  <button
+                    type="button"
+                    className="knobs-reset"
+                    onClick={() => void handleCopyRun("json")}
+                  >
+                    {copiedKind === "json" ? "Copied JSON" : "Copy JSON"}
+                  </button>
+                  <button
+                    type="button"
+                    className="knobs-reset"
+                    onClick={() => void handleCopyRun("md")}
+                  >
+                    {copiedKind === "md" ? "Copied MD" : "Copy MD"}
+                  </button>
+                  <button
+                    type="button"
+                    className="knobs-reset"
+                    onClick={() => handleDownloadRun("json")}
+                  >
+                    Download JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="knobs-reset"
+                    onClick={() => handleDownloadRun("md")}
+                  >
+                    Download MD
+                  </button>
+                </div>
               </div>
 
               <div className="kpi-grid">
