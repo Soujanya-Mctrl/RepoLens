@@ -1029,6 +1029,32 @@ export async function analyzeBenchmarkRun(
   }
 }
 
+export async function reviseInvestigationPlan(params: {
+  message: string;
+  current_plan: string;
+  instruction: string;
+  provider?: Provider;
+  structured_output?: boolean;
+}): Promise<{ ok: true; plan: string } | { ok: false; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/chat/revise-plan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        detail: String(data?.detail ?? `HTTP ${response.status}`),
+      };
+    }
+    return { ok: true, plan: String(data?.plan ?? "") };
+  } catch {
+    return { ok: false, detail: "Could not reach FastAPI at http://localhost:8000." };
+  }
+}
+
 export async function archiveBenchmarkRun(
   runId: string,
   notes: string,

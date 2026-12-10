@@ -9,6 +9,7 @@ import {
   executeChatStream,
   executeHealthCheck,
   executeRepoRequest,
+  reviseInvestigationPlan,
 } from "../../lib/api";
 
 interface PresetExperiment {
@@ -18,6 +19,7 @@ interface PresetExperiment {
   pipeline: string;
   description: string;
   mode: WorkbenchMode;
+  architecture?: ToolArchitecture;
   message: string;
 }
 
@@ -101,7 +103,20 @@ const presets: PresetExperiment[] = [
     description:
       "Phase 2: Lets the agent choose read-only GitHub tools, search & read files, and cite pinned source links.",
     mode: "repo-chat",
+    architecture: "single_agent",
     message: "What build backend and Python version does pyproject.toml specify?",
+  },
+  {
+    id: "repo-plan-execute",
+    title: "Plan -> Execute (2-stage)",
+    expected: "V2 · Planner + Executor · 200",
+    pipeline: "Browser -> FastAPI -> Stage 1 (RepoLens-Planner) -> Stage 2 (RepoLens-Executor)",
+    description:
+      "V2: Separates path discovery (Planner with output_type / fallback) from file reading and citation synthesis (Executor).",
+    mode: "repo-chat",
+    architecture: "plan_execute",
+    message:
+      "Where is @click.command defined and what class in core.py does it instantiate by default?",
   },
 ];
 
@@ -310,6 +325,9 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [liveAnswer, setLiveAnswer] = useState<string>("");
   const [livePlan, setLivePlan] = useState<string>("");
   const [draftApprovedPlan, setDraftApprovedPlan] = useState<string>("");
+  const [planRevisionPrompt, setPlanRevisionPrompt] = useState<string>("");
+  const [isRevisingPlan, setIsRevisingPlan] = useState<boolean>(false);
+  const [planRevisionError, setPlanRevisionError] = useState<string>("");
   const [liveTools, setLiveTools] = useState<
     Array<{ index: number; name: string; arguments: string; output_preview?: string; output?: string }>
   >([]);
@@ -336,6 +354,9 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
 
   function selectPreset(preset: PresetExperiment) {
     setSelectedPresetId(preset.id);
+    if (preset.architecture) {
+      setArchitecture(preset.architecture);
+    }
     if (preset.mode === "chat" || preset.mode === "repo-chat") {
       setMessage(preset.message);
     }
@@ -349,6 +370,27 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     setCustomInstructions("");
   }
 
+  async function handleRevisePlan() {
+    const planText = (draftApprovedPlan || livePlan).trim();
+    const instruction = planRevisionPrompt.trim();
+    if (!planText || !instruction || isRevisingPlan) return;
+    setIsRevisingPlan(true);
+    setPlanRevisionError("");
+    const res = await reviseInvestigationPlan({
+      message: message.trim() || "Investigate this repository",
+      current_plan: planText,
+      instruction,
+      structured_output: structuredOutput,
+    });
+    setIsRevisingPlan(false);
+    if (!res.ok) {
+      setPlanRevisionError(res.detail);
+    } else if (res.plan) {
+      setDraftApprovedPlan(res.plan);
+      setPlanRevisionPrompt("");
+    }
+  }
+
   async function runRequest(approvedPlanOverride?: string) {
     if (isSending) return;
     abortRef.current?.abort();
@@ -358,6 +400,9 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
     setIsSending(true);
     setLiveAnswer("");
     setLivePlan("");
+    if (!approvedPlanOverride) {
+      setDraftApprovedPlan("");
+    }
     setLiveTools([]);
     setLiveCitations([]);
     setLiveCommitSha("");
@@ -394,6 +439,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           if (ev.data.agent) setLiveAgent(ev.data.agent);
         } else if (ev.event === "plan") {
           setLivePlan(ev.data.plan);
+          setDraftApprovedPlan(ev.data.plan);
         } else if (ev.event === "tool_call") {
           setLiveTools((prev) => [
             ...prev,
@@ -901,6 +947,137 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
             )}
           </section>
 
+          {mode === "repo-chat" &&
+            (architecture === "plan_execute" || architecture === "hitl") && (
+              <section
+                className="lesson response-panel"
+                aria-labelledby="planner-section-title"
+              >
+                <div className="flow-header">
+                  <div>
+                    <p className="lesson-position">
+                      Stage 1 · RepoLens-Planner (
+                      {architecture === "plan_execute"
+                        ? "Auto-approve ON"
+                        : "Manual approval gate"}
+                      )
+                    </p>
+                    <h2 id="planner-section-title" className="response-heading">
+                      Investigation Plan
+                    </h2>
+                  </div>
+                  <label className="stream-toggle">
+                    <input
+                      type="checkbox"
+                      checked={architecture === "plan_execute"}
+                      onChange={(e) =>
+                        setArchitecture(e.target.checked ? "plan_execute" : "hitl")
+                      }
+                    />
+                    Auto-approve &amp; execute
+                  </label>
+                </div>
+
+                {readable?.awaitingApproval && (
+                  <div className="checkpoint" data-tone="warn" style={{ marginTop: "0.85rem" }}>
+                    <h3>Human approval required</h3>
+                    <p>
+                      Review or edit the Stage 1 plan below, then click{" "}
+                      <strong>Approve &amp; Execute Plan</strong> to run Stage 2.
+                    </p>
+                  </div>
+                )}
+
+                <textarea
+                  className="instructions-input"
+                  rows={6}
+                  style={{ marginTop: "0.85rem" }}
+                  placeholder={
+                    isSending
+                      ? "Generating Stage 1 investigation plan..."
+                      : "Send a prompt above to generate Stage 1's plan, or type/edit a plan to execute directly..."
+                  }
+                  value={draftApprovedPlan || livePlan}
+                  onChange={(e) => setDraftApprovedPlan(e.target.value)}
+                />
+
+                <div className="knobs-panel" style={{ marginTop: "0.75rem" }}>
+                  <div className="knobs-header" style={{ marginBottom: "0.45rem" }}>
+                    <h3>Edit investigation plan with prompt</h3>
+                  </div>
+                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      className="knob-select"
+                      style={{ flex: "1 1 16rem" }}
+                      placeholder="e.g. Also inspect src/click/__init__.py and cite line numbers..."
+                      value={planRevisionPrompt}
+                      onChange={(e) => setPlanRevisionPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRevisePlan();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={
+                        isRevisingPlan ||
+                        isSending ||
+                        !(draftApprovedPlan || livePlan).trim() ||
+                        !planRevisionPrompt.trim()
+                      }
+                      onClick={() => void handleRevisePlan()}
+                    >
+                      {isRevisingPlan ? "Revising..." : "Revise Plan"}
+                    </button>
+                  </div>
+                  {planRevisionError && (
+                    <p className="tree-meta" style={{ marginTop: "0.4rem", color: "#ff6b6b" }}>
+                      {planRevisionError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="composer-actions">
+                  {readable?.awaitingApproval ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={isSending || !draftApprovedPlan.trim()}
+                        onClick={() => void runRequest(draftApprovedPlan)}
+                      >
+                        Approve &amp; Execute Plan
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={isSending}
+                        onClick={() => {
+                          setDraftApprovedPlan("");
+                          setLatest(null);
+                        }}
+                      >
+                        Reject / Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={isSending || !draftApprovedPlan.trim()}
+                      onClick={() => void runRequest(draftApprovedPlan)}
+                    >
+                      Re-run Stage 2 with Edited Plan
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
           <RequestFlowDiagram
             mode={mode}
             architecture={architecture}
@@ -1054,42 +1231,6 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                         </a>
                       )}
                     </div>
-
-                    {readable.awaitingApproval ? (
-                      <div className="trace-panel">
-                        <h3>Approve or edit plan before execution</h3>
-                        <textarea
-                          className="instructions-input"
-                          rows={5}
-                          value={draftApprovedPlan}
-                          onChange={(e) => setDraftApprovedPlan(e.target.value)}
-                        />
-                        <div className="composer-actions">
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={!draftApprovedPlan.trim()}
-                            onClick={() => void runRequest(draftApprovedPlan)}
-                          >
-                            Approve &amp; Execute Plan
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-secondary"
-                            onClick={() => setLatest(null)}
-                          >
-                            Reject / Cancel
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      readable.plan && (
-                        <div className="trace-panel">
-                          <h3>Investigation plan (Stage 1: Planner)</h3>
-                          <p className="answer-body">{readable.plan}</p>
-                        </div>
-                      )
-                    )}
 
                     {readable.toolCalls && readable.toolCalls.length > 0 && (
                       <div className="trace-panel">

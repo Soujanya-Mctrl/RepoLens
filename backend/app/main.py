@@ -29,10 +29,12 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.agents.repo_agent import (
+    InvestigationPlan,
     RepoContext,
     ToolArchitecture,
     ToolCallTrace,
     UsageMetrics,
+    _parse_plan_output,
     ask_agent,
     ask_repo_agent,
     create_agent,
@@ -407,6 +409,69 @@ async def api_delete_session(session_id: str, request: Request) -> dict[str, boo
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found.")
     return {"deleted": True}
+
+
+class RevisePlanRequest(BaseModel):
+    message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
+    current_plan: Annotated[str, StringConstraints(min_length=1, max_length=6000)]
+    instruction: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+    provider: Provider = "ollama"
+    structured_output: bool = True
+
+
+@app.post("/api/chat/revise-plan")
+async def revise_plan(
+    payload: RevisePlanRequest, request: Request
+) -> dict[str, object]:
+    bundle = request.app.state.providers.get(payload.provider)
+    if bundle is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Provider '{payload.provider}' is not configured.",
+        )
+
+    client: AsyncOpenAI = bundle["client"]  # type: ignore[assignment]
+    model = str(bundle["model"])
+    set_tracing_disabled(True)
+    llm = OpenAIChatCompletionsModel(model=model, openai_client=client)
+    run_config = RunConfig(model_settings=ModelSettings(temperature=0.1))
+    sys_instructions = (
+        "You are Stage 1 (Planner) of RepoLens. Revise the existing investigation plan according to the user's "
+        "revision instruction while keeping it concise, actionable, and grounded in target file paths for Stage 2 (Executor)."
+    )
+    prompt = (
+        f"Original question:\n{payload.message.strip()}\n\n"
+        f"Current investigation plan:\n{payload.current_plan.strip()}\n\n"
+        f"User revision instruction:\n{payload.instruction.strip()}"
+    )
+    try:
+        try:
+            reviser = Agent(
+                name="RepoLens-PlanReviser",
+                instructions=sys_instructions,
+                model=llm,
+                output_type=InvestigationPlan if payload.structured_output else None,
+            )
+            res = await Runner.run(reviser, prompt, max_turns=1, run_config=run_config)
+        except (APIStatusError, AgentsException):
+            if not payload.structured_output:
+                raise
+            plain_reviser = Agent(
+                name="RepoLens-PlanReviser-Plain",
+                instructions=sys_instructions,
+                model=llm,
+            )
+            res = await Runner.run(plain_reviser, prompt, max_turns=1, run_config=run_config)
+
+        formatted, structured = _parse_plan_output(res.final_output)
+        return {
+            "plan": formatted,
+            "plan_structured": structured.model_dump() if structured else None,
+        }
+    except (APIConnectionError, APIStatusError, AgentsException, ValueError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=502, detail=f"Plan revision failed: {error}"
+        ) from error
 
 
 @app.post("/api/chat")

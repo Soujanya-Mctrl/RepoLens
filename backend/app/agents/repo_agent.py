@@ -456,9 +456,9 @@ def create_repo_agents_by_architecture(
         name="RepoLens-Planner",
         instructions=(
             "You are Stage 1 (Planner) of a two-stage pipeline. "
-            "Use list_repo_files to verify file paths, then output a structured InvestigationPlan "
-            "naming exact target_path files, optional search_query strings, and reasons for Stage 2 (Executor). "
-            "Stage 2 HAS read_repo_file and search_repo_file tools to read file contents — NEVER claim files cannot be read."
+            "Call list_repo_files AT MOST ONCE to check file paths, then IMMEDIATELY output your final plan "
+            "naming the target_path files, optional search_query strings, and reasons for Stage 2 (Executor). "
+            "Do NOT call list_repo_files multiple times. Stage 2 HAS read_repo_file and search_repo_file tools."
         ),
         model=llm,
         tools=[list_repo_files],
