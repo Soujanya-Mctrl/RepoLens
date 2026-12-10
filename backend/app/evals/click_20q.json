@@ -1,0 +1,147 @@
+{
+  "name": "pallets-click-20q",
+  "repo": "pallets/click",
+  "commit_sha": "08b803cf32ceb2ae6a772c62d5da42757a897d44",
+  "questions": [
+    {
+      "id": "q01",
+      "category": "direct_file",
+      "question": "What is the package name and build backend specified in pyproject.toml?",
+      "expected_facts": ["click", "flit_core"],
+      "expected_paths": ["pyproject.toml"]
+    },
+    {
+      "id": "q02",
+      "category": "direct_file",
+      "question": "What minimum Python version does pyproject.toml require?",
+      "expected_facts": ["3.11"],
+      "expected_paths": ["pyproject.toml"]
+    },
+    {
+      "id": "q03",
+      "category": "direct_file",
+      "question": "What license does Click use according to LICENSE.txt?",
+      "expected_facts": ["BSD"],
+      "expected_paths": ["LICENSE.txt"]
+    },
+    {
+      "id": "q04",
+      "category": "direct_file",
+      "question": "How does README.md describe Click in its opening section?",
+      "expected_facts": ["command line", "composable"],
+      "expected_paths": ["README.md"]
+    },
+    {
+      "id": "q05",
+      "category": "direct_file",
+      "question": "What type checker or linter configurations are defined in pyproject.toml?",
+      "expected_facts": ["mypy", "ruff"],
+      "expected_paths": ["pyproject.toml"]
+    },
+    {
+      "id": "q06",
+      "category": "direct_file",
+      "question": "What is the role of src/click/decorators.py?",
+      "expected_facts": ["command", "option", "argument"],
+      "expected_paths": ["src/click/decorators.py"]
+    },
+    {
+      "id": "q07",
+      "category": "direct_file",
+      "question": "What testing helper class is defined in src/click/testing.py?",
+      "expected_facts": ["CliRunner", "invoke"],
+      "expected_paths": ["src/click/testing.py"]
+    },
+    {
+      "id": "q08",
+      "category": "multi_file",
+      "question": "Where is @click.command defined and what class in core.py does it instantiate by default?",
+      "expected_facts": ["command", "Command"],
+      "expected_paths": ["src/click/decorators.py", "src/click/core.py"]
+    },
+    {
+      "id": "q09",
+      "category": "multi_file",
+      "question": "How are Command and Group related in src/click/core.py and exposed in src/click/__init__.py?",
+      "expected_facts": ["Group", "Command"],
+      "expected_paths": ["src/click/core.py", "src/click/__init__.py"]
+    },
+    {
+      "id": "q10",
+      "category": "multi_file",
+      "question": "Where are Click's built-in exception classes defined and exported?",
+      "expected_facts": ["ClickException", "UsageError"],
+      "expected_paths": ["src/click/exceptions.py", "src/click/__init__.py"]
+    },
+    {
+      "id": "q11",
+      "category": "multi_file",
+      "question": "How does Click define parameter types like Path or Choice and export them in __init__.py?",
+      "expected_facts": ["ParamType", "Choice"],
+      "expected_paths": ["src/click/types.py", "src/click/__init__.py"]
+    },
+    {
+      "id": "q12",
+      "category": "multi_file",
+      "question": "Where are terminal UI helpers like echo and style implemented and re-exported?",
+      "expected_facts": ["echo", "style"],
+      "expected_paths": ["src/click/termui.py", "src/click/__init__.py"]
+    },
+    {
+      "id": "q13",
+      "category": "multi_file",
+      "question": "How does Click handle shell completion and where are its classes located?",
+      "expected_facts": ["CompletionItem", "ShellComplete"],
+      "expected_paths": ["src/click/shell_completion.py", "src/click/__init__.py"]
+    },
+    {
+      "id": "q14",
+      "category": "multi_file",
+      "question": "What does tests/conftest.py configure for the Click test suite, and what runner is used?",
+      "expected_facts": ["CliRunner", "pytest"],
+      "expected_paths": ["tests/conftest.py", "src/click/testing.py"]
+    },
+    {
+      "id": "q15",
+      "category": "multi_file",
+      "question": "How are Click's docs built according to docs/conf.py and pyproject.toml?",
+      "expected_facts": ["sphinx", "click"],
+      "expected_paths": ["docs/conf.py", "pyproject.toml"]
+    },
+    {
+      "id": "q16",
+      "category": "unanswerable",
+      "question": "Does this repository contain a Dockerfile or docker-compose.yml? Check the files before answering.",
+      "expected_facts": ["not", "no"],
+      "expected_paths": []
+    },
+    {
+      "id": "q17",
+      "category": "unanswerable",
+      "question": "Is there a Kubernetes deployment YAML or Helm chart in this repository? Check the tree first.",
+      "expected_facts": ["not", "no"],
+      "expected_paths": []
+    },
+    {
+      "id": "q18",
+      "category": "unanswerable",
+      "question": "Does this repository include a React or Next.js frontend package.json? Check the files first.",
+      "expected_facts": ["not", "no"],
+      "expected_paths": []
+    },
+    {
+      "id": "q19",
+      "category": "unanswerable",
+      "question": "Is there a PostgreSQL or Prisma database schema in this repository? Check the files first.",
+      "expected_facts": ["not", "no"],
+      "expected_paths": []
+    },
+    {
+      "id": "q20",
+      "category": "unanswerable",
+      "question": "Does this repository define a Terraform main.tf infrastructure configuration? Check the tree first.",
+      "expected_facts": ["not", "no"],
+      "expected_paths": []
+    }
+  ]
+}

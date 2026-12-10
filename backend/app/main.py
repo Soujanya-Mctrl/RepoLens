@@ -24,6 +24,19 @@ from app.agents.repo_agent import (
     stream_agent_events,
 )
 from app.config import Settings
+from app.services.benchmark import (
+    BenchmarkRunDetail,
+    BenchmarkRunSummary,
+    EvalDataset,
+    QuestionEvalResult,
+    delete_benchmark_run,
+    get_benchmark_run,
+    init_benchmark_table,
+    list_benchmark_runs,
+    load_eval_dataset,
+    save_benchmark_run,
+    score_question_deterministic,
+)
 from app.services.evaluator import (
     EvaluatedCandidate,
     compute_bert_score,
@@ -72,6 +85,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = Settings()
     app.state.settings = settings
     init_db(settings.sqlite_db_path)
+    init_benchmark_table(settings.sqlite_db_path)
 
     async with AsyncExitStack() as stack:
         ollama_client = await stack.enter_async_context(
@@ -228,6 +242,19 @@ class JudgeResponse(BaseModel):
     judge_model: str
     bert_available: bool
     results: list[EvaluatedCandidate]
+
+
+class BenchmarkRunRequest(BaseModel):
+    label: Annotated[str, StringConstraints(min_length=1, max_length=80)] = "baseline"
+    provider: Provider = "ollama"
+    architecture: ToolArchitecture = "single_agent"
+    cache_enabled: bool = False
+    max_file_lines: Annotated[int, Field(ge=20, le=400)] = 150
+    max_turns: Annotated[int, Field(ge=1, le=12)] = 6
+    temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+    limit: Annotated[int, Field(ge=1, le=20)] = 20
+    use_llm_judge: bool = False
+    judge_provider: Provider = "ollama"
 
 
 class CompareResponse(BaseModel):
@@ -984,4 +1011,365 @@ async def eval_judge(payload: JudgeRequest, request: Request) -> JudgeResponse:
         judge_model=model,
         bert_available=bert_available,
         results=results,
+    )
+
+
+@app.get("/api/eval/dataset")
+async def api_eval_dataset() -> EvalDataset:
+    return load_eval_dataset()
+
+
+@app.get("/api/eval/runs")
+async def api_eval_runs(request: Request) -> list[BenchmarkRunSummary]:
+    return list_benchmark_runs(request.app.state.settings.sqlite_db_path)
+
+
+@app.get("/api/eval/runs/{run_id}")
+async def api_eval_run_detail(run_id: str, request: Request) -> BenchmarkRunDetail:
+    detail = get_benchmark_run(request.app.state.settings.sqlite_db_path, run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Benchmark run not found.")
+    return detail
+
+
+@app.delete("/api/eval/runs/{run_id}")
+async def api_eval_run_delete(run_id: str, request: Request) -> dict[str, bool]:
+    deleted = delete_benchmark_run(request.app.state.settings.sqlite_db_path, run_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Benchmark run not found.")
+    return {"deleted": True}
+
+
+@app.post("/api/eval/run")
+async def api_eval_run(
+    payload: BenchmarkRunRequest, request: Request
+) -> BenchmarkRunDetail:
+    _, repo_agents = _get_provider_agents(request, payload.provider)
+    bundle = request.app.state.providers.get(payload.provider)
+    model_name = str((bundle or {}).get("model", request.app.state.settings.llm_model))
+
+    judge_client = None
+    judge_model = ""
+    if payload.use_llm_judge:
+        j_bundle = request.app.state.providers.get(payload.judge_provider)
+        if j_bundle is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Judge provider '{payload.judge_provider}' is not configured.",
+            )
+        judge_client = j_bundle["client"]
+        judge_model = str(j_bundle["model"])
+
+    dataset = load_eval_dataset()
+    owner, repo_name = parse_repo_slug(dataset.repo)
+    shared_cache: dict[tuple[str, ...], object] | None = (
+        {} if payload.cache_enabled else None
+    )
+
+    is_two_stage = payload.architecture in ("plan_execute", "hitl")
+    selected_agent = (
+        repo_agents["executor"]
+        if is_two_stage
+        else repo_agents[payload.architecture]
+    )
+    planner = repo_agents["planner"] if is_two_stage else None
+
+    results: list[QuestionEvalResult] = []
+    for q in dataset.questions[: payload.limit]:
+        context = RepoContext(
+            github_client=request.app.state.github_client,
+            owner=owner,
+            repo=repo_name,
+            commit_sha=dataset.commit_sha,
+            max_file_bytes=request.app.state.settings.github_max_file_bytes,
+            max_file_lines=payload.max_file_lines,
+            cache=shared_cache,
+        )
+        started = time.perf_counter()
+        try:
+            agent_res = await ask_repo_agent(
+                selected_agent,
+                q.question,
+                context,
+                max_turns=payload.max_turns,
+                temperature=payload.temperature,
+                planner_agent=planner,
+            )
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            answer = agent_res.answer.strip()
+            factual, citation = score_question_deterministic(
+                q, answer, agent_res.citations
+            )
+            j_factual: int | None = None
+            j_citation: int | None = None
+            j_rationale: str | None = None
+            if payload.use_llm_judge and judge_client is not None:
+                try:
+                    verdict = await judge_answer(
+                        judge_client,  # type: ignore[arg-type]
+                        judge_model,
+                        question=q.question,
+                        candidate_answer=answer,
+                        citations=agent_res.citations,
+                        evidence_text="\n".join(
+                            c.output_preview for c in agent_res.tool_calls
+                        ),
+                        reference_answer=", ".join(q.expected_facts),
+                    )
+                    j_factual = verdict.factual_correctness
+                    j_citation = verdict.citation_support
+                    j_rationale = verdict.rationale
+                except (
+                    APIConnectionError,
+                    APIStatusError,
+                    ValueError,
+                    TypeError,
+                    RuntimeError,
+                ):
+                    j_rationale = "Judge failed for this question."
+
+            results.append(
+                QuestionEvalResult(
+                    id=q.id,
+                    category=q.category,
+                    question=q.question,
+                    expected_facts=q.expected_facts,
+                    expected_paths=q.expected_paths,
+                    answer=answer,
+                    citations=agent_res.citations,
+                    tool_call_count=len(agent_res.tool_calls),
+                    cache_hits=context.cache_hits,
+                    latency_ms=elapsed_ms,
+                    factual_score=factual,
+                    citation_score=citation,
+                    judge_factual=j_factual,
+                    judge_citation=j_citation,
+                    judge_rationale=j_rationale,
+                )
+            )
+        except (
+            APIConnectionError,
+            APIStatusError,
+            GitHubError,
+            RuntimeError,
+            ValueError,
+        ) as error:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            results.append(
+                QuestionEvalResult(
+                    id=q.id,
+                    category=q.category,
+                    question=q.question,
+                    expected_facts=q.expected_facts,
+                    expected_paths=q.expected_paths,
+                    answer="",
+                    citations=list(context.citations),
+                    tool_call_count=0,
+                    cache_hits=context.cache_hits,
+                    latency_ms=elapsed_ms,
+                    factual_score=0.0,
+                    citation_score=0.0,
+                    error=str(error),
+                )
+            )
+
+    return save_benchmark_run(
+        request.app.state.settings.sqlite_db_path,
+        label=payload.label,
+        dataset=dataset,
+        provider=payload.provider,
+        model=model_name,
+        architecture=payload.architecture,
+        cache_enabled=payload.cache_enabled,
+        max_file_lines=payload.max_file_lines,
+        results=results,
+    )
+
+
+@app.post("/api/eval/run/stream")
+async def api_eval_run_stream(
+    payload: BenchmarkRunRequest, request: Request
+) -> StreamingResponse:
+    _, repo_agents = _get_provider_agents(request, payload.provider)
+    bundle = request.app.state.providers.get(payload.provider)
+    model_name = str((bundle or {}).get("model", request.app.state.settings.llm_model))
+
+    judge_client = None
+    judge_model = ""
+    if payload.use_llm_judge:
+        j_bundle = request.app.state.providers.get(payload.judge_provider)
+        if j_bundle is None:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Judge provider '{payload.judge_provider}' is not configured.",
+            )
+        judge_client = j_bundle["client"]
+        judge_model = str(j_bundle["model"])
+
+    dataset = load_eval_dataset()
+    owner, repo_name = parse_repo_slug(dataset.repo)
+    questions = dataset.questions[: payload.limit]
+    shared_cache: dict[tuple[str, ...], object] | None = (
+        {} if payload.cache_enabled else None
+    )
+    is_two_stage = payload.architecture in ("plan_execute", "hitl")
+    selected_agent = (
+        repo_agents["executor"]
+        if is_two_stage
+        else repo_agents[payload.architecture]
+    )
+    planner = repo_agents["planner"] if is_two_stage else None
+
+    async def event_generator() -> AsyncIterator[str]:
+        yield _format_sse(
+            "eval_start",
+            {
+                "label": payload.label,
+                "dataset_name": dataset.name,
+                "repo": dataset.repo,
+                "commit_sha": dataset.commit_sha,
+                "provider": payload.provider,
+                "model": model_name,
+                "architecture": payload.architecture,
+                "cache_enabled": payload.cache_enabled,
+                "max_file_lines": payload.max_file_lines,
+                "total": len(questions),
+            },
+        )
+
+        results: list[QuestionEvalResult] = []
+        for idx, q in enumerate(questions, start=1):
+            yield _format_sse(
+                "question_start",
+                {
+                    "index": idx,
+                    "total": len(questions),
+                    "id": q.id,
+                    "category": q.category,
+                    "question": q.question,
+                },
+            )
+            context = RepoContext(
+                github_client=request.app.state.github_client,
+                owner=owner,
+                repo=repo_name,
+                commit_sha=dataset.commit_sha,
+                max_file_bytes=request.app.state.settings.github_max_file_bytes,
+                max_file_lines=payload.max_file_lines,
+                cache=shared_cache,
+            )
+            started = time.perf_counter()
+            try:
+                agent_res = await ask_repo_agent(
+                    selected_agent,
+                    q.question,
+                    context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    planner_agent=planner,
+                )
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                answer = agent_res.answer.strip()
+                factual, citation = score_question_deterministic(
+                    q, answer, agent_res.citations
+                )
+                j_factual: int | None = None
+                j_citation: int | None = None
+                j_rationale: str | None = None
+                if payload.use_llm_judge and judge_client is not None:
+                    try:
+                        verdict = await judge_answer(
+                            judge_client,  # type: ignore[arg-type]
+                            judge_model,
+                            question=q.question,
+                            candidate_answer=answer,
+                            citations=agent_res.citations,
+                            evidence_text="\n".join(
+                                c.output_preview for c in agent_res.tool_calls
+                            ),
+                            reference_answer=", ".join(q.expected_facts),
+                        )
+                        j_factual = verdict.factual_correctness
+                        j_citation = verdict.citation_support
+                        j_rationale = verdict.rationale
+                    except (
+                        APIConnectionError,
+                        APIStatusError,
+                        ValueError,
+                        TypeError,
+                        RuntimeError,
+                    ):
+                        j_rationale = "Judge failed for this question."
+
+                item = QuestionEvalResult(
+                    id=q.id,
+                    category=q.category,
+                    question=q.question,
+                    expected_facts=q.expected_facts,
+                    expected_paths=q.expected_paths,
+                    answer=answer,
+                    citations=agent_res.citations,
+                    tool_call_count=len(agent_res.tool_calls),
+                    cache_hits=context.cache_hits,
+                    latency_ms=elapsed_ms,
+                    factual_score=factual,
+                    citation_score=citation,
+                    judge_factual=j_factual,
+                    judge_citation=j_citation,
+                    judge_rationale=j_rationale,
+                )
+            except (
+                APIConnectionError,
+                APIStatusError,
+                GitHubError,
+                RuntimeError,
+                ValueError,
+            ) as error:
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+                item = QuestionEvalResult(
+                    id=q.id,
+                    category=q.category,
+                    question=q.question,
+                    expected_facts=q.expected_facts,
+                    expected_paths=q.expected_paths,
+                    answer="",
+                    citations=list(context.citations),
+                    tool_call_count=0,
+                    cache_hits=context.cache_hits,
+                    latency_ms=elapsed_ms,
+                    factual_score=0.0,
+                    citation_score=0.0,
+                    error=str(error),
+                )
+
+            results.append(item)
+            yield _format_sse(
+                "question_done",
+                {
+                    "index": idx,
+                    "total": len(questions),
+                    "result": item.model_dump(),
+                },
+            )
+
+        detail = save_benchmark_run(
+            request.app.state.settings.sqlite_db_path,
+            label=payload.label,
+            dataset=dataset,
+            provider=payload.provider,
+            model=model_name,
+            architecture=payload.architecture,
+            cache_enabled=payload.cache_enabled,
+            max_file_lines=payload.max_file_lines,
+            results=results,
+        )
+        yield _format_sse("eval_done", detail.model_dump())
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )

@@ -777,3 +777,224 @@ export async function executeJudge(params: {
   }
   return (await res.json()) as JudgeResponse;
 }
+
+export interface EvalQuestion {
+  id: string;
+  category: string;
+  question: string;
+  expected_facts: string[];
+  expected_paths: string[];
+}
+
+export interface EvalDataset {
+  name: string;
+  repo: string;
+  commit_sha: string;
+  questions: EvalQuestion[];
+}
+
+export interface QuestionEvalResult {
+  id: string;
+  category: string;
+  question: string;
+  expected_facts: string[];
+  expected_paths: string[];
+  answer: string;
+  citations: string[];
+  tool_call_count: number;
+  cache_hits: number;
+  latency_ms: number;
+  factual_score: number;
+  citation_score: number;
+  judge_factual?: number | null;
+  judge_citation?: number | null;
+  judge_rationale?: string | null;
+  error?: string | null;
+}
+
+export interface BenchmarkRunSummary {
+  id: string;
+  label: string;
+  dataset_name: string;
+  repo: string;
+  commit_sha: string;
+  provider: Provider;
+  model: string;
+  architecture: ToolArchitecture;
+  cache_enabled: boolean;
+  max_file_lines: number;
+  question_count: number;
+  avg_factual_score: number;
+  avg_citation_score: number;
+  avg_latency_ms: number;
+  total_cache_hits: number;
+  created_at: string;
+}
+
+export interface BenchmarkRunDetail {
+  summary: BenchmarkRunSummary;
+  results: QuestionEvalResult[];
+}
+
+export async function fetchEvalDataset(): Promise<EvalDataset | null> {
+  const res = await fetch(`${apiOrigin}/api/eval/dataset`, { cache: "no-store" });
+  if (!res.ok) return null;
+  return (await res.json()) as EvalDataset;
+}
+
+export async function listBenchmarkRuns(): Promise<BenchmarkRunSummary[]> {
+  const res = await fetch(`${apiOrigin}/api/eval/runs`, { cache: "no-store" });
+  if (!res.ok) return [];
+  return (await res.json()) as BenchmarkRunSummary[];
+}
+
+export async function getBenchmarkRun(runId: string): Promise<BenchmarkRunDetail | null> {
+  const res = await fetch(`${apiOrigin}/api/eval/runs/${encodeURIComponent(runId)}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as BenchmarkRunDetail;
+}
+
+export async function runBenchmark(params: {
+  label: string;
+  provider: Provider;
+  architecture: ToolArchitecture;
+  cache_enabled: boolean;
+  max_file_lines: number;
+  max_turns: number;
+  temperature: number;
+  limit: number;
+  use_llm_judge: boolean;
+  judge_provider: Provider;
+}): Promise<BenchmarkRunDetail> {
+  const res = await fetch(`${apiOrigin}/api/eval/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(String(err?.detail ?? `HTTP ${res.status}`));
+  }
+  return (await res.json()) as BenchmarkRunDetail;
+}
+
+export async function deleteBenchmarkRun(runId: string): Promise<boolean> {
+  const res = await fetch(`${apiOrigin}/api/eval/runs/${encodeURIComponent(runId)}`, {
+    method: "DELETE",
+  });
+  return res.ok;
+}
+
+export type EvalStreamEvent =
+  | {
+      event: "eval_start";
+      data: {
+        label: string;
+        dataset_name: string;
+        repo: string;
+        commit_sha: string;
+        provider: Provider;
+        model: string;
+        architecture: ToolArchitecture;
+        cache_enabled: boolean;
+        max_file_lines: number;
+        total: number;
+      };
+    }
+  | {
+      event: "question_start";
+      data: {
+        index: number;
+        total: number;
+        id: string;
+        category: string;
+        question: string;
+      };
+    }
+  | {
+      event: "question_done";
+      data: {
+        index: number;
+        total: number;
+        result: QuestionEvalResult;
+      };
+    }
+  | { event: "eval_done"; data: BenchmarkRunDetail };
+
+export async function runBenchmarkStream(
+  params: {
+    label: string;
+    provider: Provider;
+    architecture: ToolArchitecture;
+    cache_enabled: boolean;
+    max_file_lines: number;
+    max_turns: number;
+    temperature: number;
+    limit: number;
+    use_llm_judge: boolean;
+    judge_provider: Provider;
+  },
+  onEvent: (ev: EvalStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/eval/run/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      const err = await response.json().catch(() => ({}));
+      return {
+        ok: false,
+        detail: String(err?.detail ?? `HTTP ${response.status} ${response.statusText}`),
+      };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() ?? "";
+
+      for (const chunk of chunks) {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        try {
+          const parsed = JSON.parse(dataLines.join("\n"));
+          onEvent({ event: eventName, data: parsed } as EvalStreamEvent);
+        } catch {
+          // Ignore malformed chunk
+        }
+      }
+    }
+
+    return { ok: true };
+  } catch (error) {
+    const isAbort = error instanceof DOMException && error.name === "AbortError";
+    return {
+      ok: false,
+      detail: isAbort
+        ? "Benchmark cancelled."
+        : "Could not reach FastAPI at http://localhost:8000.",
+    };
+  }
+}

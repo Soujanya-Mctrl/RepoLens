@@ -1,0 +1,11 @@
+{
+  "name": "repolens",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start-dev.ps1",
+    "dev:nodemon": "powershell -NoProfile -ExecutionPolicy Bypass -File ./start-dev.ps1 -UseNodemon",
+    "build:frontend": "corepack pnpm --dir frontend build",
+    "test:backend": "backend\\.venv\\Scripts\\pytest.exe backend"
+  }
+}

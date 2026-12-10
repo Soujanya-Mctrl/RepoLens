@@ -62,6 +62,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** Report the score and latency before and after the change. Walk through two failures and identify which evidence the agent missed or misinterpreted. Preserve the baseline even if your experiment performs worse.
 
+**Status.** Complete and verified — 20-question pinned-commit dataset in [`backend/app/evals/click_20q.json`](../backend/app/evals/click_20q.json) (`7` direct, `8` multi-file, `5` unanswerable), separate factual/citation scoring + GitHub evidence caching + SQLite `benchmark_runs` preservation in [`backend/app/services/benchmark.py`](../backend/app/services/benchmark.py), endpoints in [`backend/app/main.py`](../backend/app/main.py), and the **Before vs. After** `/eval` UI in [`frontend/src/features/eval/EvalPage.tsx`](../frontend/src/features/eval/EvalPage.tsx). Tested in [`backend/tests/test_benchmark.py`](../backend/tests/test_benchmark.py).
+
 ## Phase 6 · Practice operating the app
 
 **Objective.** Explain the difference between running on your laptop and operating a service with shared usage, external limits, and observable failures.

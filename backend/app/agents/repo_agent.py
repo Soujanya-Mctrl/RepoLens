@@ -33,6 +33,8 @@ ToolArchitecture = Literal[
 
 from app.services.github import (
     GitHubError,
+    RepoFileResult,
+    RepoTreeResult,
     fetch_repo_file,
     fetch_repo_tree,
 )
@@ -83,6 +85,43 @@ class RepoContext:
     max_file_bytes: int = 200_000
     max_file_lines: int = 200
     citations: list[str] = field(default_factory=list)
+    cache: dict[tuple[str, ...], object] | None = None
+    cache_hits: int = 0
+
+
+async def _get_tree_cached(rc: RepoContext) -> RepoTreeResult:
+    key = ("tree", rc.owner, rc.repo, rc.commit_sha)
+    if rc.cache is not None and key in rc.cache:
+        rc.cache_hits += 1
+        return rc.cache[key]  # type: ignore[return-value]
+    tree = await fetch_repo_tree(
+        rc.github_client,
+        rc.owner,
+        rc.repo,
+        commit_sha=rc.commit_sha,
+    )
+    if rc.cache is not None:
+        rc.cache[key] = tree
+    return tree
+
+
+async def _get_file_cached(rc: RepoContext, path: str) -> RepoFileResult:
+    clean_path = path.strip().lstrip("/")
+    key = ("file", rc.owner, rc.repo, rc.commit_sha, clean_path)
+    if rc.cache is not None and key in rc.cache:
+        rc.cache_hits += 1
+        return rc.cache[key]  # type: ignore[return-value]
+    file_result = await fetch_repo_file(
+        rc.github_client,
+        rc.owner,
+        rc.repo,
+        clean_path,
+        commit_sha=rc.commit_sha,
+        max_file_bytes=rc.max_file_bytes,
+    )
+    if rc.cache is not None:
+        rc.cache[key] = file_result
+    return file_result
 
 
 async def _list_repo_files_impl(
@@ -91,12 +130,7 @@ async def _list_repo_files_impl(
     limit: int = 200,
 ) -> str:
     try:
-        tree = await fetch_repo_tree(
-            rc.github_client,
-            rc.owner,
-            rc.repo,
-            commit_sha=rc.commit_sha,
-        )
+        tree = await _get_tree_cached(rc)
     except GitHubError as error:
         return f"[Tool error] Could not list repository files: {error}"
 
@@ -141,14 +175,7 @@ async def _read_repo_file_impl(
     end_line: int | None = None,
 ) -> str:
     try:
-        file_result = await fetch_repo_file(
-            rc.github_client,
-            rc.owner,
-            rc.repo,
-            path,
-            commit_sha=rc.commit_sha,
-            max_file_bytes=rc.max_file_bytes,
-        )
+        file_result = await _get_file_cached(rc, path)
     except GitHubError as error:
         return f"[Tool error] Could not read '{path}': {error}"
 
@@ -218,14 +245,7 @@ async def _search_repo_file_impl(
         return "[Tool error] Search query must be non-empty."
 
     try:
-        file_result = await fetch_repo_file(
-            rc.github_client,
-            rc.owner,
-            rc.repo,
-            path,
-            commit_sha=rc.commit_sha,
-            max_file_bytes=rc.max_file_bytes,
-        )
+        file_result = await _get_file_cached(rc, path)
     except GitHubError as error:
         return f"[Tool error] Could not search '{path}': {error}"
 

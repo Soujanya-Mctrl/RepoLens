@@ -429,3 +429,72 @@ def test_eval_judge_endpoint(client, monkeypatch):
     assert body["judge_provider"] == "ollama"
     assert body["bert_available"] is False
     assert body["results"][0]["verdict"]["factual_correctness"] == 4
+
+
+def test_eval_dataset_and_benchmark_run_endpoints(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(client.app.state.settings, "sqlite_db_path", tmp_path / "bench.db")
+    from app.services.benchmark import init_benchmark_table
+
+    init_benchmark_table(client.app.state.settings.sqlite_db_path)
+
+    ds = client.get("/api/eval/dataset")
+    assert ds.status_code == 200
+    assert len(ds.json()["questions"]) == 20
+
+    async def fake_ask_repo(_agent, _message, context, **_kwargs):
+        return AgentRunResult(
+            answer="click uses flit_core and requires Python 3.10.",
+            commit_sha=context.commit_sha,
+            tool_calls=[],
+            citations=[f"https://github.com/pallets/click/blob/{context.commit_sha}/pyproject.toml"],
+        )
+
+    monkeypatch.setattr(main, "ask_repo_agent", fake_ask_repo)
+
+    run_res = client.post(
+        "/api/eval/run",
+        json={
+            "label": "smoke-baseline",
+            "provider": "ollama",
+            "architecture": "single_agent",
+            "cache_enabled": True,
+            "limit": 2,
+        },
+    )
+    assert run_res.status_code == 200
+    body = run_res.json()
+    assert body["summary"]["label"] == "smoke-baseline"
+    assert body["summary"]["question_count"] == 2
+    assert body["summary"]["avg_factual_score"] == 1.0
+
+    runs = client.get("/api/eval/runs")
+    assert runs.status_code == 200
+    assert len(runs.json()) == 1
+
+
+def test_eval_run_stream_emits_question_events_and_saves(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(client.app.state.settings, "sqlite_db_path", tmp_path / "bench_stream.db")
+    from app.services.benchmark import init_benchmark_table
+
+    init_benchmark_table(client.app.state.settings.sqlite_db_path)
+
+    async def fake_ask_repo(_agent, _message, context, **_kwargs):
+        return AgentRunResult(
+            answer="click uses flit_core and requires Python 3.10.",
+            commit_sha=context.commit_sha,
+            tool_calls=[],
+            citations=[f"https://github.com/pallets/click/blob/{context.commit_sha}/pyproject.toml"],
+        )
+
+    monkeypatch.setattr(main, "ask_repo_agent", fake_ask_repo)
+
+    res = client.post(
+        "/api/eval/run/stream",
+        json={"label": "stream-smoke", "limit": 2},
+    )
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    assert "event: eval_start" in res.text
+    assert "event: question_start" in res.text
+    assert "event: question_done" in res.text
+    assert "event: eval_done" in res.text

@@ -65,7 +65,7 @@ a {
 }
 
 .frame {
-  width: min(1110px, calc(100% - 3rem));
+  width: min(1440px, calc(100% - 3rem));
   margin-inline: auto;
 }
 
@@ -175,13 +175,13 @@ a {
 }
 
 .intro {
-  padding-block: clamp(2rem, 6vw, 4.3rem) clamp(1.6rem, 3.7vw, 2.7rem);
+  padding-block: clamp(1.25rem, 3vw, 2.2rem) clamp(1rem, 2.2vw, 1.5rem);
 }
 
 .intro h1 {
-  font-size: clamp(2rem, 5vw, 4rem);
-  line-height: 1.06;
-  letter-spacing: -0.055em;
+  font-size: clamp(1.75rem, 3.6vw, 2.85rem);
+  line-height: 1.08;
+  letter-spacing: -0.045em;
 }
 
 .intro p {
@@ -254,6 +254,7 @@ a {
 }
 
 .lesson {
+  min-width: 0;
   border: 1px solid var(--rule);
   background: var(--panel);
   padding: clamp(1.25rem, 3.2vw, 2.4rem);
@@ -1187,6 +1188,8 @@ a {
 }
 
 .chart-box {
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--rule);
   background: #0b0c0a;
   padding: 0.85rem;
@@ -1557,4 +1560,202 @@ a {
   padding: 0.45rem 0.5rem;
   font-size: 0.8rem;
   text-align: center;
+}
+
+/* Eval progress bar */
+.eval-progress-wrap {
+  margin-top: 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--rule);
+  background: #0b0c0a;
+}
+
+.eval-progress-track {
+  width: 100%;
+  height: 0.55rem;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  margin: 0.35rem 0;
+}
+
+.eval-progress-fill {
+  height: 100%;
+  background: var(--signal);
+  transition: width 150ms ease;
+}
+
+.chart-canvas-wrap {
+  position: relative;
+  height: 15rem;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.chart-canvas-wrap.tall {
+  height: 18rem;
+}
+
+.kpi-card strong.delta-good {
+  color: var(--signal);
+}
+
+.kpi-card strong.delta-bad {
+  color: #ff6b6b;
+}
+
+/* Wide desktop 2-column dashboard layout to reduce vertical scrolling */
+@media (min-width: 1120px) {
+  .compare-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .explorer-layout .lessons {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 0.85rem;
+    align-items: start;
+  }
+
+  .explorer-layout .lessons > .response-panel {
+    margin-top: 0;
+  }
+
+  .eval-layout .lessons {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.eval-details-list {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.eval-details-list .payload-preview {
+  margin-top: 0;
+}
+
+/* Eval wide topbar */
+.eval-topbar {
+  padding: 1rem 1.25rem;
+}
+
+.eval-topbar-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.eval-topbar-head h2 {
+  font-size: clamp(1.2rem, 2vw, 1.55rem);
+}
+
+.eval-topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.eval-topbar-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.75rem 1rem;
+  margin-top: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--rule);
+  background: #0b0c0a;
+  align-items: end;
+}
+
+.eval-topbar-controls input[type="text"] {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  color: #eff0e9;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  font: inherit;
+  font-size: 0.825rem;
+}
+
+.eval-topbar-controls input[type="text"]:focus {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.eval-topbar-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 1.25rem;
+  margin-top: 0.65rem;
+}
+
+/* Sidebar FAQ & Glossary */
+.faq-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.45rem;
+}
+
+.faq-header h3 {
+  margin-bottom: 0;
+}
+
+.faq-filter {
+  margin-bottom: 0.5rem;
+}
+
+.faq-list {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 22rem;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.faq-item {
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  padding: 0.4rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.faq-item summary {
+  cursor: pointer;
+  display: grid;
+  gap: 0.1rem;
+  list-style: none;
+}
+
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq-item summary strong {
+  color: var(--signal);
+  font-size: 0.8rem;
+}
+
+.faq-item summary span {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.faq-item[open] {
+  border-color: var(--signal);
+}
+
+.faq-item p {
+  margin: 0.45rem 0 0;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--rule);
+  color: #eff0e9;
+  line-height: 1.45;
+  font-size: 0.76rem;
 }

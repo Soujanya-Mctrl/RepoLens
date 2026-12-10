@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Line, Radar } from "react-chartjs-2";
+import { SidebarFaq } from "../../components/SidebarFaq";
 import {
   type CompareResponse,
   type CompareResultItem,
@@ -10,6 +12,11 @@ import {
   executeCompareStream,
   executeJudge,
 } from "../../lib/api";
+import {
+  CHART_COLORS,
+  darkLineOptions,
+  darkRadarOptions,
+} from "../../lib/charts";
 
 const ALL_ARCHITECTURES: Array<{ id: ToolArchitecture; label: string }> = [
   { id: "single_agent", label: "single_agent" },
@@ -411,10 +418,6 @@ export function ComparePage() {
   const results = report?.results ?? [];
   const okResults = results.filter((r) => r.status === "ok");
   const maxLatency = Math.max(1, ...results.map((r) => r.latency_ms));
-  const maxCount = Math.max(
-    1,
-    ...results.flatMap((r) => [r.tool_call_count, r.citation_count]),
-  );
   const sumLatencies = results.reduce((acc, r) => acc + r.latency_ms, 0);
   const fastest =
     okResults.length > 0
@@ -579,6 +582,8 @@ export function ComparePage() {
               Parallel (asyncio.gather)
             </label>
           </div>
+
+          <SidebarFaq />
         </aside>
 
         <div className="lessons">
@@ -759,95 +764,120 @@ export function ComparePage() {
 
                 <div className="charts-grid">
                   <div className="chart-box">
-                    <h3>Latency (ms)</h3>
-                    <svg
-                      viewBox={`0 0 420 ${Math.max(100, results.length * 42 + 16)}`}
-                      role="img"
-                      aria-label="Latency comparison bar chart"
-                    >
-                      {results.map((item, idx) => {
-                        const y = 14 + idx * 42;
-                        const barWidth = Math.max(
-                          6,
-                          Math.round((item.latency_ms / maxLatency) * 200),
-                        );
-                        return (
-                          <g key={item.target_id}>
-                            <text x="6" y={y + 18} className="svg-sub">
-                              {compareAxis === "providers"
-                                ? item.provider
-                                : item.architecture}
-                            </text>
-                            <rect
-                              x="136"
-                              y={y + 4}
-                              width={barWidth}
-                              height="20"
-                              fill={item.status === "ok" ? "#c6ff4a" : "#ff6b6b"}
-                            />
-                            <text
-                              x={142 + barWidth}
-                              y={y + 18}
-                              className="svg-sub"
-                            >
-                              {item.latency_ms} ms
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </svg>
+                    <h3>Latency &amp; TTFT (ms)</h3>
+                    <div className="chart-canvas-wrap">
+                      <Line
+                        options={darkLineOptions}
+                        data={{
+                          labels: results.map((r) =>
+                            compareAxis === "providers" ? r.provider : r.architecture,
+                          ),
+                          datasets: [
+                            {
+                              label: "Total Latency (ms)",
+                              data: results.map((r) => r.latency_ms),
+                              borderColor: CHART_COLORS.signal,
+                              backgroundColor: CHART_COLORS.signalAlpha,
+                              pointBackgroundColor: results.map((r) =>
+                                r.status === "error" ? CHART_COLORS.coral : CHART_COLORS.signal,
+                              ),
+                              pointRadius: 4,
+                              tension: 0.25,
+                              fill: true,
+                            },
+                            {
+                              label: "TTFT (ms)",
+                              data: results.map((r) => r.ttft_ms ?? 0),
+                              borderColor: CHART_COLORS.amber,
+                              backgroundColor: CHART_COLORS.amberAlpha,
+                              pointRadius: 4,
+                              tension: 0.25,
+                              fill: true,
+                            },
+                          ],
+                        }}
+                      />
+                    </div>
                   </div>
 
                   <div className="chart-box">
-                    <h3>Tool calls (lime) vs Citations (white)</h3>
-                    <svg
-                      viewBox={`0 0 420 ${Math.max(100, results.length * 42 + 16)}`}
-                      role="img"
-                      aria-label="Tool calls versus citations grouped bar chart"
-                    >
-                      {results.map((item, idx) => {
-                        const y = 12 + idx * 42;
-                        const toolW = Math.max(
-                          4,
-                          Math.round((item.tool_call_count / maxCount) * 190),
-                        );
-                        const citeW = Math.max(
-                          4,
-                          Math.round((item.citation_count / maxCount) * 190),
-                        );
-                        return (
-                          <g key={item.target_id}>
-                            <text x="6" y={y + 18} className="svg-sub">
-                              {compareAxis === "providers"
-                                ? item.provider
-                                : item.architecture}
-                            </text>
-                            <rect
-                              x="136"
-                              y={y + 3}
-                              width={toolW}
-                              height="10"
-                              fill="#c6ff4a"
-                            />
-                            <text x={142 + toolW} y={y + 12} className="svg-caption">
-                              {item.tool_call_count} tools
-                            </text>
-                            <rect
-                              x="136"
-                              y={y + 16}
-                              width={citeW}
-                              height="10"
-                              fill="#eff0e9"
-                            />
-                            <text x={142 + citeW} y={y + 25} className="svg-caption">
-                              {item.citation_count} cites
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </svg>
+                    <h3>Tool calls vs Citations</h3>
+                    <div className="chart-canvas-wrap">
+                      <Line
+                        options={darkLineOptions}
+                        data={{
+                          labels: results.map((r) =>
+                            compareAxis === "providers" ? r.provider : r.architecture,
+                          ),
+                          datasets: [
+                            {
+                              label: "Tool calls",
+                              data: results.map((r) => r.tool_call_count),
+                              borderColor: CHART_COLORS.signal,
+                              backgroundColor: CHART_COLORS.signalAlpha,
+                              pointRadius: 4,
+                              tension: 0.25,
+                              fill: true,
+                            },
+                            {
+                              label: "Citations",
+                              data: results.map((r) => r.citation_count),
+                              borderColor: CHART_COLORS.white,
+                              backgroundColor: CHART_COLORS.whiteAlpha,
+                              pointRadius: 4,
+                              tension: 0.25,
+                              fill: true,
+                            },
+                          ],
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
+
+                {results.length > 0 && (
+                  <div className="chart-box" style={{ marginTop: "0.85rem" }}>
+                    <h3>Normalized Scorecard Radar (0–100)</h3>
+                    <div className="chart-canvas-wrap tall">
+                      <Radar
+                        options={darkRadarOptions}
+                        data={{
+                          labels: ["Speed", "Citations", "Tool Efficiency", "Detail"],
+                          datasets: results.map((r, idx) => {
+                            const palette = [
+                              { border: CHART_COLORS.signal, bg: CHART_COLORS.signalAlpha },
+                              { border: CHART_COLORS.white, bg: CHART_COLORS.whiteAlpha },
+                              { border: CHART_COLORS.amber, bg: CHART_COLORS.amberAlpha },
+                              { border: CHART_COLORS.coral, bg: "rgba(255, 107, 107, 0.18)" },
+                            ];
+                            const color = palette[idx % palette.length];
+                            const speedScore =
+                              r.latency_ms > 0
+                                ? Math.round((1 - r.latency_ms / (maxLatency * 1.15)) * 100)
+                                : 0;
+                            const citeScore = Math.min(100, r.citation_count * 40);
+                            const effScore =
+                              r.tool_call_count > 0
+                                ? Math.max(20, 100 - (r.tool_call_count - 1) * 15)
+                                : 0;
+                            const detailScore = Math.min(
+                              100,
+                              Math.round((r.answer_chars / 600) * 100),
+                            );
+                            return {
+                              label:
+                                compareAxis === "providers" ? r.provider : r.architecture,
+                              data: [speedScore, citeScore, effScore, detailScore],
+                              borderColor: color.border,
+                              backgroundColor: color.bg,
+                              borderWidth: 2,
+                            };
+                          }),
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="knobs-panel">
                   <div className="knobs-header">

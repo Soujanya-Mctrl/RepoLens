@@ -7,6 +7,7 @@ RepoLens is a local AI engineering project. This first milestone connects a Vite
 - **`/` (API & Agent Workbench):** Interactive console replacing Swagger UI for testing `POST /api/chat`, `POST /api/chat/stream` (live SSE), `GET /api/health`, `GET /api/repos/tree`, and `GET /api/repos/file`, with 8 preset experiments (`200`, `422`, `503`, GitHub tree/file, repo Q&A with tools), 5 selectable **Tool-calling architectures** (`single_agent`, `plan_execute`, `agents_as_tools`, `handoffs`, `hitl`), adjustable **Experiment knobs**, a live **Architecture path** flow diagram, expandable tool outputs, curl export, and session history.
 - **`/explorer` (Repository Explorer):** Chat-first multi-turn workspace backed by local SQLite (`backend/.repolens.db`) with saved sessions, filterable pinned file tree, line-numbered **Source viewer** (clicking chat citations opens files inline), Ollama/Groq provider switching, and clean stream abort recovery.
 - **`/compare` (Parallel Evaluation & Compare):** Runs multiple tool-calling architectures or **Ollama vs. Groq** against the same pinned commit (`POST /api/chat/compare/stream`) with live SSE cards, **TTFT**, **Tokens**, SVG bar charts, **LLM-as-a-Judge & BERTScore/Token F1** (`POST /api/eval/judge`), and one-click Markdown table export.
+- **`/eval` (20-Question Benchmark):** Runs the pinned-commit 20-question evaluation set (`backend/app/evals/click_20q.json`), scores factual correctness and citation support separately, preserves baselines in SQLite, and compares Before vs. After experiments (GitHub evidence caching, context pruning, or architectures).
 - **`/learn` (Learning Roadmap):** Interactive V1 build phases, exercise checklist, and V2–V10 experiment catalog.
 - **`/architecture` (System Architecture):** Interactive SVG diagrams of the current request flow, HTTP status/failure gates, V1–V6 target stack, and all 5 tool-calling architectures.
 
@@ -20,6 +21,14 @@ Start Ollama from the Windows Start menu and pull the model once. If you have th
 
 ```powershell
 ollama pull qwen3:4b-instruct
+```
+
+### Quick start (all services in parallel with timestamps)
+
+From the repository root, run `npm run dev` (or [`start-dev.ps1`](start-dev.ps1)) to start **Ollama**, **FastAPI**, and **Vite** in parallel with timestamped logs (use `npm run dev:nodemon` to also watch `backend/.env`):
+
+```powershell
+npm run dev
 ```
 
 From the repository root, start the backend in PowerShell.
