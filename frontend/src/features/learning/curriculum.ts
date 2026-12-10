@@ -65,7 +65,7 @@ export const phases: readonly Phase[] = [
 ];
 
 export const experiments = [
-  ["V2", "Pydantic AI", "Typed dependencies and structured outputs"],
+  ["V2", "Structured Outputs & Pydantic AI", "SDK output_type, typed dependencies, and schema validation"],
   ["V3", "CrewAI", "Multi-agent code analysis"],
   ["V4", "LangGraph", "Stateful execution graphs"],
   ["V5", "RAG", "Semantic code retrieval"],
