@@ -2,15 +2,20 @@ import asyncio
 import json
 import re
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
+from agents.exceptions import (
+    InputGuardrailTripwireTriggered,
+    OutputGuardrailTripwireTriggered,
+)
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -26,6 +31,7 @@ from app.agents.repo_agent import (
     stream_agent_events,
 )
 from app.config import Settings
+from app.observability import log_trace, request_id_var
 from app.services.benchmark import (
     BenchmarkRunDetail,
     BenchmarkRunSummary,
@@ -150,8 +156,60 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def trace_request_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:10]
+    token = request_id_var.set(req_id)
+    started = time.perf_counter()
+    log_trace("api", "request_start", method=request.method, path=request.url.path)
+    try:
+        response = await call_next(request)
+    except Exception as error:
+        log_trace(
+            "api",
+            "request_error",
+            method=request.method,
+            path=request.url.path,
+            duration_ms=round((time.perf_counter() - started) * 1000),
+            error=str(error),
+        )
+        request_id_var.reset(token)
+        raise
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    log_trace(
+        "api",
+        "request_end",
+        method=request.method,
+        path=request.url.path,
+        status=response.status_code,
+        duration_ms=duration_ms,
+    )
+    response.headers["X-Request-ID"] = req_id
+    request_id_var.reset(token)
+    return response
+
+
+@app.exception_handler(InputGuardrailTripwireTriggered)
+async def handle_input_guardrail(
+    _request: Request, exc: InputGuardrailTripwireTriggered
+) -> JSONResponse:
+    info = getattr(exc.guardrail_result.output, "output_info", None)
+    reason = info.get("reason") if isinstance(info, dict) else "Prompt blocked by input guardrail."
+    return JSONResponse(status_code=400, content={"detail": str(reason)})
+
+
+@app.exception_handler(OutputGuardrailTripwireTriggered)
+async def handle_output_guardrail(
+    _request: Request, exc: OutputGuardrailTripwireTriggered
+) -> JSONResponse:
+    info = getattr(exc.guardrail_result.output, "output_info", None)
+    reason = info.get("reason") if isinstance(info, dict) else "Response blocked by output guardrail."
+    return JSONResponse(status_code=400, content={"detail": str(reason)})
 
 
 class CreateSessionRequest(BaseModel):
@@ -536,45 +594,50 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
 
     async def event_generator() -> AsyncIterator[str]:
         started = time.perf_counter()
-        async for event_name, event_data in stream_agent_events(
-            active_agent,  # type: ignore[arg-type]
-            message,
-            context=context,
-            max_turns=payload.max_turns,
-            temperature=payload.temperature,
-            instructions=payload.instructions,
-            planner_agent=planner_agent,
-            architecture=payload.architecture,
-            pause_after_plan=pause_after_plan,
-            approved_plan=payload.approved_plan,
-            history=history,
-        ):
-            if (
-                event_name == "done"
-                and session_id
-                and not event_data.get("awaiting_approval")
+        try:
+            async for event_name, event_data in stream_agent_events(
+                active_agent,  # type: ignore[arg-type]
+                message,
+                context=context,
+                max_turns=payload.max_turns,
+                temperature=payload.temperature,
+                instructions=payload.instructions,
+                planner_agent=planner_agent,
+                architecture=payload.architecture,
+                pause_after_plan=pause_after_plan,
+                approved_plan=payload.approved_plan,
+                history=history,
             ):
-                elapsed_ms = round((time.perf_counter() - started) * 1000)
-                db_path = request.app.state.settings.sqlite_db_path
-                append_turn(
-                    db_path,
-                    session_id,
-                    role="user",
-                    content=message,
-                    commit_sha=pinned_sha,
-                )
-                append_turn(
-                    db_path,
-                    session_id,
-                    role="assistant",
-                    content=str(event_data.get("answer", "")),
-                    plan=event_data.get("plan") if isinstance(event_data.get("plan"), str) else None,
-                    tool_calls=event_data.get("tool_calls") if isinstance(event_data.get("tool_calls"), list) else [],  # type: ignore[arg-type]
-                    citations=event_data.get("citations") if isinstance(event_data.get("citations"), list) else [],  # type: ignore[arg-type]
-                    latency_ms=elapsed_ms,
-                    commit_sha=pinned_sha,
-                )
-            yield _format_sse(event_name, event_data)
+                if (
+                    event_name == "done"
+                    and session_id
+                    and not event_data.get("awaiting_approval")
+                ):
+                    elapsed_ms = round((time.perf_counter() - started) * 1000)
+                    db_path = request.app.state.settings.sqlite_db_path
+                    append_turn(
+                        db_path,
+                        session_id,
+                        role="user",
+                        content=message,
+                        commit_sha=pinned_sha,
+                    )
+                    append_turn(
+                        db_path,
+                        session_id,
+                        role="assistant",
+                        content=str(event_data.get("answer", "")),
+                        plan=event_data.get("plan") if isinstance(event_data.get("plan"), str) else None,
+                        tool_calls=event_data.get("tool_calls") if isinstance(event_data.get("tool_calls"), list) else [],  # type: ignore[arg-type]
+                        citations=event_data.get("citations") if isinstance(event_data.get("citations"), list) else [],  # type: ignore[arg-type]
+                        latency_ms=elapsed_ms,
+                        commit_sha=pinned_sha,
+                    )
+                yield _format_sse(event_name, event_data)
+        except (InputGuardrailTripwireTriggered, OutputGuardrailTripwireTriggered) as exc:
+            info = getattr(exc.guardrail_result.output, "output_info", None)
+            reason = info.get("reason") if isinstance(info, dict) else "Blocked by guardrail."
+            yield _format_sse("error", {"detail": str(reason)})
 
     return StreamingResponse(
         event_generator(),

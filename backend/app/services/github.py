@@ -1,11 +1,14 @@
 import asyncio
 import base64
 import binascii
+import time
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
 import httpx
 from pydantic import BaseModel
+
+from app.observability import log_trace
 
 
 class GitHubError(Exception):
@@ -91,17 +94,42 @@ async def _github_get(
     last_error: Exception | None = None
     response: httpx.Response | None = None
     for attempt in range(3):
+        started = time.perf_counter()
         try:
             response = await client.get(path, params=params)
         except httpx.TransportError as error:
             last_error = error
+            log_trace(
+                "github",
+                "http_error",
+                path=path,
+                attempt=attempt + 1,
+                duration_ms=round((time.perf_counter() - started) * 1000),
+                error=str(error),
+            )
             if attempt < 2:
                 await asyncio.sleep(0.4 * (2**attempt))
                 continue
             raise GitHubUpstreamError(f"GitHub request failed: {error}") from error
         except httpx.HTTPError as error:
+            log_trace(
+                "github",
+                "http_error",
+                path=path,
+                attempt=attempt + 1,
+                duration_ms=round((time.perf_counter() - started) * 1000),
+                error=str(error),
+            )
             raise GitHubUpstreamError(f"GitHub request failed: {error}") from error
 
+        log_trace(
+            "github",
+            "http_get",
+            path=path,
+            attempt=attempt + 1,
+            status=response.status_code,
+            duration_ms=round((time.perf_counter() - started) * 1000),
+        )
         if response.status_code in {502, 503, 504} and attempt < 2:
             await asyncio.sleep(0.4 * (2**attempt))
             continue
@@ -216,9 +244,13 @@ async def fetch_repo_file(
     max_file_bytes: int = 200_000,
 ) -> RepoFileResult:
     """Read a UTF-8 text file from a repository at a pinned commit SHA."""
-    clean_path = path.strip().lstrip("/")
-    if not clean_path:
-        raise InvalidRepoInputError("File path must be non-empty.")
+    raw_path = path.strip().lstrip("/")
+    if not raw_path or "\x00" in raw_path or "\\" in raw_path:
+        raise InvalidRepoInputError("File path must be a valid repository-relative path.")
+    segments = [seg for seg in raw_path.split("/") if seg]
+    if not segments or any(seg in {".", ".."} for seg in segments):
+        raise InvalidRepoInputError("File path cannot contain '.' or '..' traversal segments.")
+    clean_path = "/".join(segments)
 
     pinned_sha = (commit_sha or "").strip()
     if not pinned_sha:
