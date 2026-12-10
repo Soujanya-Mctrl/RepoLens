@@ -96,3 +96,29 @@ A running engineering log of the concepts, failure modes, and architecture decis
    - Built `POST /api/eval/judge` using an OpenAI Agents SDK judge (`output_type=JudgeVerdict` with JSON-parse fallback for smaller local models) scoring `factual_correctness` (`1–5`), `citation_support` (`1–5`), and `hallucination_detected`.
    - Added `compute_bert_score()` using optional `bert-score` (`[eval]` extra) with an automatic lightweight **Token F1** fallback (`method="token_f1"`) when `torch`/`bert-score` is not installed.
    - Files: [`backend/app/services/evaluator.py`](../backend/app/services/evaluator.py), [`backend/tests/test_evaluator.py`](../backend/tests/test_evaluator.py), [`backend/pyproject.toml`](../backend/pyproject.toml)
+
+## Phase 5 · Measure Answer Quality & Improve It (Eval + Observability UI)
+
+1. **Pinned-commit 20-question benchmark & error analysis**:
+   - Split questions into `direct_file` (7), `multi_file` (8), and `unanswerable` (5) at a pinned commit (`08b803cf32`), scoring factual accuracy and citation support separately.
+   - Exporting the full 20-question run ([`9c80d75efd_full-set.md`](eval_runs/9c80d75efd_full-set.md), `85% / 85%`) revealed 3 distinct failure classes: transient GitHub connection errors (`q13`–`q15`), agent prefix/export tool-use gaps (`q10`–`q12`), and stale/overly strict deterministic scoring (`q02` `3.10`→`3.11`, `q17` negation).
+   - Files: [`backend/app/evals/click_20q.json`](../backend/app/evals/click_20q.json), [`backend/app/services/benchmark.py`](../backend/app/services/benchmark.py), [`backend/tests/test_benchmark.py`](../backend/tests/test_benchmark.py)
+2. **Timestamped Before vs. After, Chart.js & SQLite-backed run notes**:
+   - Streamed live per-question SSE progress (`POST /api/eval/run/stream`), rendered Chart.js line charts and **Category Progress Rows**, added a searchable sidebar **FAQ & Glossary**, and persisted manual or AI-analyzed (`POST /api/eval/runs/{id}/analyze`) root-cause notes in SQLite plus Git-ready Markdown archives (`docs/eval_runs/`).
+   - Files: [`frontend/src/features/eval/EvalPage.tsx`](../frontend/src/features/eval/EvalPage.tsx), [`frontend/src/components/SidebarFaq.tsx`](../frontend/src/components/SidebarFaq.tsx), [`frontend/src/lib/charts.ts`](../frontend/src/lib/charts.ts), [`docs/eval_runs/README.md`](eval_runs/README.md)
+
+## Phase 6 · Production Operations (Guardrails, Tracing & Bundle Splitting)
+
+1. **Correlated request tracing (`API → Agent → Tools → GitHub`)**:
+   - Generated an `X-Request-ID` per request via FastAPI middleware and `contextvars.ContextVar`, emitting one-line JSON logs (`log_trace`) across HTTP, `RepoLensRunHooks` (`on_agent_start`/`end`, `on_tool_start`/`end`), and GitHub API retries.
+   - Files: [`backend/app/observability.py`](../backend/app/observability.py), [`backend/app/main.py`](../backend/app/main.py), [`backend/app/services/github.py`](../backend/app/services/github.py)
+2. **Untrusted repo input guardrails & route lazy loading**:
+   - Wrapped `read_repo_file` and `search_repo_file` outputs in `<untrusted_repo_content>` tags, rejected path traversal (`..`, `\`, `\x00`), and attached `@input_guardrail` (prompt length + injection screening) and `@output_guardrail` (secret-token leak check).
+   - Split heavy frontend routes with `React.lazy()` + `<Suspense>` so Chart.js loads on demand (`273 kB` main bundle).
+   - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/tests/test_guardrails_tracing.py`](../backend/tests/test_guardrails_tracing.py), [`frontend/src/App.tsx`](../frontend/src/App.tsx)
+
+## What's Left / Optional v2 Next Steps
+
+- **Re-run the 20-question Full Set** after the GitHub retry, agent prompt, and unanswerable scoring fixes to verify the `85% → ~95–100%` jump in **Before vs. After**.
+- **Hosted deployment**: Deploy frontend to Vercel and backend to Render (with `Groq`), swapping local SQLite for Postgres/Neon and using GitHub Contents API (or **Download MD/JSON**) for archived reports.
+- **v2–v10 experiments**: Add a second pinned repo eval dataset, Arize Phoenix / OpenTelemetry span export, RAG vs. tool-based retrieval comparison, or exposing repo tools via MCP.

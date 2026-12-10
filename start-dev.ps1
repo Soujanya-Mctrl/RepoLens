@@ -19,7 +19,7 @@ $LogQueue = [System.Collections.Concurrent.ConcurrentQueue[psobject]]::new()
 $StartedProcesses = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $EventSubscriptions = [System.Collections.Generic.List[object]]::new()
 
-function Enqueue-Log {
+function Add-LogEntry {
     param(
         [string]$Service,
         [string]$Message,
@@ -98,17 +98,17 @@ function Start-TrackedProcess {
     $proc.BeginErrorReadLine()
     $StartedProcesses.Add($proc)
 
-    Enqueue-Log -Service $Service -Message "Started PID $($proc.Id)" -Color $Color
+    Add-LogEntry -Service $Service -Message "Started PID $($proc.Id)" -Color $Color
     return $proc
 }
 
 try {
-    Enqueue-Log -Service "launcher" -Message "Starting RepoLens stack (AI + Backend + Frontend)..." -Color "White"
+    Add-LogEntry -Service "launcher" -Message "Starting RepoLens stack (AI + Backend + Frontend)..." -Color "White"
 
     # 1. AI (Ollama on :11434)
     $ollamaListening = Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue
     if ($ollamaListening) {
-        Enqueue-Log -Service "ai" -Message "Ollama already listening on :11434" -Color "Magenta"
+        Add-LogEntry -Service "ai" -Message "Ollama already listening on :11434" -Color "Magenta"
     } else {
         $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
         if (-not $ollamaExe) {
@@ -119,7 +119,7 @@ try {
             $ollamaExe = $ollamaCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
         }
         if (-not $ollamaExe) {
-            Enqueue-Log -Service "ai" -Message "ollama executable not found; install Ollama or start it from Start Menu." -Color "Red"
+            Add-LogEntry -Service "ai" -Message "ollama executable not found; install Ollama or start it from Start Menu." -Color "Red"
         } else {
             Start-TrackedProcess `
                 -Service "ai" `
@@ -134,7 +134,7 @@ try {
     # 2. Backend (FastAPI on :8000)
     $backendListening = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
     if ($backendListening) {
-        Enqueue-Log -Service "backend" -Message "Port 8000 is already in use; stop existing process or use that server." -Color "Yellow"
+        Add-LogEntry -Service "backend" -Message "Port 8000 is already in use; stop existing process or use that server." -Color "Yellow"
     } elseif ($UseNodemon) {
         Start-TrackedProcess `
             -Service "backend" `
@@ -156,7 +156,7 @@ try {
     $corepackHome = Join-Path $RepoRoot ".corepack"
     $frontendListening = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
     if ($frontendListening) {
-        Enqueue-Log -Service "frontend" -Message "Port 5173 is already in use." -Color "Yellow"
+        Add-LogEntry -Service "frontend" -Message "Port 5173 is already in use." -Color "Yellow"
     } else {
         Start-TrackedProcess `
             -Service "frontend" `
@@ -167,7 +167,7 @@ try {
             -EnvOverrides @{ COREPACK_HOME = $corepackHome } | Out-Null
     }
 
-    Enqueue-Log -Service "launcher" -Message "Press Ctrl+C to stop all started services." -Color "White"
+    Add-LogEntry -Service "launcher" -Message "Press Ctrl+C to stop all started services." -Color "White"
 
     while ($true) {
         $item = $null

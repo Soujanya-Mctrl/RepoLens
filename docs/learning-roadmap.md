@@ -72,6 +72,8 @@ For each phase, make one change yourself, run the checkpoint, and write a short 
 
 **Checkpoint.** Demonstrate a healthy request and diagnose a controlled failure from the logs. If you deploy, repeat the repository question on the hosted app and verify its actual history behavior across a restart.
 
+**Status.** Core operational hardening complete and verified locally — correlated `X-Request-ID` middleware + structured JSON logging (`log_trace`) + `RepoLensRunHooks` in [`backend/app/observability.py`](../backend/app/observability.py) and [`backend/app/main.py`](../backend/app/main.py), GitHub retries + traversal validation in [`backend/app/services/github.py`](../backend/app/services/github.py), `@input_guardrail`/`@output_guardrail` + `<untrusted_repo_content>` isolation in [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), tested in [`backend/tests/test_guardrails_tracing.py`](../backend/tests/test_guardrails_tracing.py). Remaining optional step: hosted deployment (Vercel + Render + Postgres/Neon).
+
 ## Choose follow-up experiments from the evidence
 
 - **Hard-to-find source files.** Test retrieval-augmented generation against the existing tool-based search on the same questions.
