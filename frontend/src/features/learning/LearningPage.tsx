@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { experiments, phases } from "./curriculum";
+import { versionTracks } from "./curriculum";
 
 const progressKey = "repolens-learning-progress";
 
@@ -21,13 +21,18 @@ interface LearningPageProps {
 }
 
 export function LearningPage({ onNavigate }: LearningPageProps) {
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeVersionIndex, setActiveVersionIndex] = useState(0);
+  const [activePhaseIndex, setActivePhaseIndex] = useState(0);
   const [completed, setCompleted] = useState(readProgress);
   const [storageUnavailable, setStorageUnavailable] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const moveFocus = useRef(false);
-  const phase = phases[activeIndex];
-  const nextPhase = phases[activeIndex + 1];
+
+  const track = versionTracks[activeVersionIndex];
+  const phase = track.phases[activePhaseIndex] ?? track.phases[0];
+  const nextPhase = track.phases[activePhaseIndex + 1];
+  const nextTrack = !nextPhase ? versionTracks[activeVersionIndex + 1] : undefined;
+
   const completedCount = phase.exercises.filter(([title]) =>
     completed.includes(exerciseKey(phase.id, title)),
   ).length;
@@ -37,7 +42,12 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
       heading.current?.focus();
       moveFocus.current = false;
     }
-  }, [activeIndex]);
+  }, [activeVersionIndex, activePhaseIndex]);
+
+  function selectVersion(vIndex: number) {
+    setActiveVersionIndex(vIndex);
+    setActivePhaseIndex(0);
+  }
 
   function toggleExercise(title: string) {
     const key = exerciseKey(phase.id, title);
@@ -56,18 +66,35 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
     <main className="frame">
       <div className="intro">
         <h1>Learning roadmap</h1>
-        <p>Build a repository agent, then measure how it works.</p>
+        <p>Build a repository agent, then measure and evolve it across V1–V10.</p>
       </div>
       <div className="roadmap">
-        <nav className="phases" aria-label="V1 build phases">
-          <h2>V1 build phases</h2>
+        <nav className="phases" aria-label="Versions and phases">
+          <h2>Version</h2>
+          <div className="version-pills" role="tablist" aria-label="Roadmap versions">
+            {versionTracks.map((v, idx) => (
+              <button
+                key={v.id}
+                type="button"
+                role="tab"
+                className="verdict-btn"
+                data-active={idx === activeVersionIndex}
+                aria-selected={idx === activeVersionIndex}
+                onClick={() => selectVersion(idx)}
+              >
+                {v.id}
+              </button>
+            ))}
+          </div>
+
+          <h2 style={{ marginTop: "1rem" }}>{track.id} phases</h2>
           <ol>
-            {phases.map((item, index) => (
+            {track.phases.map((item, index) => (
               <li key={item.id}>
                 <button
                   type="button"
-                  aria-current={index === activeIndex ? "step" : undefined}
-                  onClick={() => setActiveIndex(index)}
+                  aria-current={index === activePhaseIndex ? "step" : undefined}
+                  onClick={() => setActivePhaseIndex(index)}
                 >
                   <span className="phase-number" aria-hidden="true">
                     {String(index + 1).padStart(2, "0")}
@@ -77,13 +104,14 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
               </li>
             ))}
           </ol>
+
           <label className="phase-select">
-            V1 build phase
+            {track.id} phase
             <select
-              value={activeIndex}
-              onChange={(event) => setActiveIndex(Number(event.target.value))}
+              value={activePhaseIndex}
+              onChange={(event) => setActivePhaseIndex(Number(event.target.value))}
             >
-              {phases.map((item, index) => (
+              {track.phases.map((item, index) => (
                 <option key={item.id} value={index}>
                   {index + 1}. {item.title}
                 </option>
@@ -96,7 +124,8 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
           <section className="lesson" aria-labelledby="phase-title">
             <div className="lesson-heading">
               <p className="lesson-position">
-                Phase {activeIndex + 1} / {phases.length}
+                {track.id} · {track.title} · Phase {activePhaseIndex + 1} /{" "}
+                {track.phases.length}
               </p>
               <h2 id="phase-title" ref={heading} tabIndex={-1}>
                 {phase.title}
@@ -143,7 +172,7 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
             <div className="checkpoint">
               <h3>Checkpoint</h3>
               <p>{phase.checkpoint}</p>
-              {activeIndex === 0 && (
+              {activeVersionIndex === 0 && activePhaseIndex === 0 && (
                 <a
                   href="/"
                   onClick={(event) => {
@@ -157,33 +186,34 @@ export function LearningPage({ onNavigate }: LearningPageProps) {
             </div>
           </section>
 
-          {nextPhase && (
+          {nextPhase ? (
             <button
               className="next-phase"
               type="button"
               onClick={() => {
                 moveFocus.current = true;
-                setActiveIndex(activeIndex + 1);
+                setActivePhaseIndex(activePhaseIndex + 1);
               }}
             >
-              <span>Next phase</span>
+              <span>Next {track.id} phase</span>
               <strong>{nextPhase.title}</strong>
             </button>
-          )}
-
-          <details className="experiments">
-            <summary>V2–V10 experiments</summary>
-            <dl>
-              {experiments.map(([version, technology, experiment]) => (
-                <div className="experiment" key={version}>
-                  <dt>
-                    <span>{version}</span> {technology}
-                  </dt>
-                  <dd>{experiment}</dd>
-                </div>
-              ))}
-            </dl>
-          </details>
+          ) : nextTrack ? (
+            <button
+              className="next-phase"
+              type="button"
+              onClick={() => {
+                moveFocus.current = true;
+                setActiveVersionIndex(activeVersionIndex + 1);
+                setActivePhaseIndex(0);
+              }}
+            >
+              <span>Next version</span>
+              <strong>
+                {nextTrack.id} · {nextTrack.title}
+              </strong>
+            </button>
+          ) : null}
         </div>
       </div>
     </main>

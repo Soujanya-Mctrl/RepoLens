@@ -1836,3 +1836,36 @@ a {
   text-align: right;
   color: #eff0e9;
 }
+
+/* Learn page version pills */
+.version-pills {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.phases .version-pills button.verdict-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 0.35rem 0.25rem;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+.phases .version-pills button.verdict-btn:hover {
+  border-color: #eff0e9;
+  color: #eff0e9;
+  background: transparent;
+}
+
+.phases .version-pills button.verdict-btn[data-active="true"] {
+  border-color: var(--signal);
+  color: var(--signal);
+  background: var(--panel);
+  font-weight: 600;
+}
