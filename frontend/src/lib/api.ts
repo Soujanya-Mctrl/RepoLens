@@ -998,3 +998,50 @@ export async function runBenchmarkStream(
     };
   }
 }
+
+export async function analyzeBenchmarkRun(
+  runId: string,
+  provider: Provider,
+): Promise<{ ok: true; analysis: string } | { ok: false; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/eval/runs/${runId}/analyze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        detail: String(data?.detail ?? `HTTP ${response.status}`),
+      };
+    }
+    return { ok: true, analysis: String(data?.analysis ?? "") };
+  } catch {
+    return { ok: false, detail: "Could not reach FastAPI at http://localhost:8000." };
+  }
+}
+
+export async function archiveBenchmarkRun(
+  runId: string,
+  notes: string,
+  analysisMode: "manual" | "ai",
+): Promise<{ ok: true; path: string } | { ok: false; detail: string }> {
+  try {
+    const response = await fetch(`${apiOrigin}/api/eval/runs/${runId}/archive`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notes, analysis_mode: analysisMode }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        detail: String(data?.detail ?? `HTTP ${response.status}`),
+      };
+    }
+    return { ok: true, path: String(data?.path ?? "") };
+  } catch {
+    return { ok: false, detail: "Could not reach FastAPI at http://localhost:8000." };
+  }
+}

@@ -1,8 +1,10 @@
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
@@ -1038,6 +1040,185 @@ async def api_eval_run_delete(run_id: str, request: Request) -> dict[str, bool]:
     if not deleted:
         raise HTTPException(status_code=404, detail="Benchmark run not found.")
     return {"deleted": True}
+
+
+class AnalyzeRunRequest(BaseModel):
+    provider: Provider = "ollama"
+
+
+class ArchiveRunRequest(BaseModel):
+    notes: str = Field(default="", max_length=12000)
+    analysis_mode: Literal["manual", "ai"] = "manual"
+
+
+def _eval_archive_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "docs" / "eval_runs"
+
+
+@app.post("/api/eval/runs/{run_id}/analyze")
+async def api_eval_run_analyze(
+    run_id: str, payload: AnalyzeRunRequest, request: Request
+) -> dict[str, str]:
+    detail = get_benchmark_run(request.app.state.settings.sqlite_db_path, run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Benchmark run not found.")
+
+    bundle = request.app.state.providers.get(payload.provider)
+    if bundle is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Provider '{payload.provider}' is not configured.",
+        )
+
+    misses = [
+        r
+        for r in detail.results
+        if r.factual_score < 1.0 or r.citation_score < 1.0 or r.error
+    ]
+    if not misses:
+        s = detail.summary
+        return {
+            "analysis": (
+                f"- **100% pass rate** across all {s.question_count} questions "
+                f"(avg latency {s.avg_latency_ms} ms, {s.total_cache_hits} cache hits).\n"
+                "- **Next check:** Compare against `max_file_lines` or a different architecture for latency/cost gains."
+            )
+        }
+
+    miss_lines = []
+    for r in misses[:12]:
+        miss_lines.append(
+            f"- {r.id} ({r.category}) | Factual={round(r.factual_score * 100)}% "
+            f"Citation={round(r.citation_score * 100)}% | Q: {r.question}\n"
+            f"  Expected facts={r.expected_facts}, paths={r.expected_paths}\n"
+            f"  Output: {(r.error or r.answer)[:450]}"
+        )
+
+    s = detail.summary
+    prompt = (
+        "You are an AI eval engineer. Group the misses below into concise Markdown root-cause bullets "
+        "(e.g. GitHub/network errors, agent tool-use/prompting gaps, or dataset/scoring quirks) and include "
+        "a concrete next-step action for each group. Keep it under 220 words.\n\n"
+        f"Run: {s.label} ({s.id}) | {s.provider}/{s.model} | {s.architecture} | "
+        f"Factual={round(s.avg_factual_score * 100)}% Citation={round(s.avg_citation_score * 100)}%\n\n"
+        + "\n".join(miss_lines)
+    )
+
+    client: AsyncOpenAI = bundle["client"]  # type: ignore[assignment]
+    model = str(bundle["model"])
+    try:
+        resp = await client.chat.completions.create(
+            model=model,
+            temperature=0.0,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        text = (resp.choices[0].message.content or "").strip()
+    except (APIConnectionError, APIStatusError, ValueError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=502, detail=f"AI analysis failed: {error}"
+        ) from error
+
+    return {"analysis": text or "No analysis returned."}
+
+
+@app.post("/api/eval/runs/{run_id}/archive")
+async def api_eval_run_archive(
+    run_id: str, payload: ArchiveRunRequest, request: Request
+) -> dict[str, str]:
+    detail = get_benchmark_run(request.app.state.settings.sqlite_db_path, run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Benchmark run not found.")
+
+    s = detail.summary
+    slug = re.sub(r"[^a-z0-9-_]+", "-", (s.label or s.id).lower()).strip("-") or "run"
+    filename = f"{s.id}_{slug}.md"
+    archive_dir = _eval_archive_dir()
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    latencies = sorted(r.latency_ms for r in detail.results)
+    p95 = latencies[min(len(latencies) - 1, int(0.95 * (len(latencies) - 1)))] if latencies else 0
+    total_tools = sum(r.tool_call_count for r in detail.results)
+    notes_body = payload.notes.strip() or "_No notes recorded._"
+    mode_label = "AI-assisted" if payload.analysis_mode == "ai" else "Manual"
+
+    lines = [
+        f"# RepoLens Eval: {s.label} (`{s.id}`)",
+        "",
+        f"- **Run ID:** `{s.id}`",
+        f"- **Provider / Model:** {s.provider} (`{s.model}`)",
+        f"- **Architecture:** `{s.architecture}`",
+        f"- **Config:** cache={str(s.cache_enabled).lower()} · max_file_lines={s.max_file_lines}",
+        f"- **Questions:** {s.question_count}",
+        f"- **Factual Score:** {round(s.avg_factual_score * 100)}%",
+        f"- **Citation Score:** {round(s.avg_citation_score * 100)}%",
+        f"- **Avg / P95 Latency:** {s.avg_latency_ms} ms / {p95} ms",
+        f"- **Tools / Cache Hits:** {total_tools} / {s.total_cache_hits}",
+        "",
+        f"## Root-Cause Analysis & Notes ({mode_label})",
+        "",
+        notes_body,
+        "",
+        "## Summary",
+        "",
+        "| ID | Category | Factual | Citation | Tools | Cache | Latency |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for r in detail.results:
+        lines.append(
+            f"| {r.id} | {r.category} | {round(r.factual_score * 100)}% | "
+            f"{round(r.citation_score * 100)}% | {r.tool_call_count} | {r.cache_hits} | {r.latency_ms} ms |"
+        )
+
+    misses = [
+        r
+        for r in detail.results
+        if r.factual_score < 1.0 or r.citation_score < 1.0 or r.error
+    ]
+    if misses:
+        lines.extend(["", "## Missed / Partial Questions", ""])
+        for r in misses:
+            lines.extend(
+                [
+                    f"### {r.id} ({r.category}) — {r.question}",
+                    "",
+                    f"- **Factual:** {round(r.factual_score * 100)}% · **Citation:** {round(r.citation_score * 100)}%",
+                    f"- **Expected facts:** {', '.join(r.expected_facts) or '(none)'}",
+                    f"- **Expected paths:** {', '.join(r.expected_paths) or '(none)'}",
+                    "",
+                    r.error or r.answer,
+                    "",
+                ]
+            )
+
+    (archive_dir / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    readme_path = archive_dir / "README.md"
+    row_line = (
+        f"| `{s.id}` | {s.label} | `{s.provider} ({s.model})` | `{s.architecture}` | "
+        f"`{str(s.cache_enabled).lower()}` | {round(s.avg_factual_score * 100)}% | "
+        f"{round(s.avg_citation_score * 100)}% | {s.avg_latency_ms} ms | [{filename}]({filename}) |"
+    )
+    if readme_path.exists():
+        existing = readme_path.read_text(encoding="utf-8").splitlines()
+        filtered = [ln for ln in existing if not ln.startswith(f"| `{s.id}` |")]
+        filtered.append(row_line)
+        readme_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    else:
+        readme_path.write_text(
+            "\n".join(
+                [
+                    "# RepoLens Eval Archive",
+                    "",
+                    "| Run ID | Label | Model | Arch | Cache | Factual | Citation | Avg Latency | Report |",
+                    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+                    row_line,
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    return {"path": f"docs/eval_runs/{filename}", "filename": filename}
 
 
 @app.post("/api/eval/run")

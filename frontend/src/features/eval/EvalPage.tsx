@@ -9,6 +9,8 @@ import {
   type Provider,
   type QuestionEvalResult,
   type ToolArchitecture,
+  analyzeBenchmarkRun,
+  archiveBenchmarkRun,
   deleteBenchmarkRun,
   fetchEvalDataset,
   getBenchmarkRun,
@@ -108,6 +110,7 @@ export function EvalPage() {
   const [useJudge, setUseJudge] = useState<boolean>(false);
   const [judgeProvider, setJudgeProvider] = useState<Provider>("ollama");
   const [onlyFailures, setOnlyFailures] = useState<boolean>(false);
+  const [evalTab, setEvalTab] = useState<"observability" | "compare">("observability");
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [progressInfo, setProgressInfo] = useState<{
@@ -119,6 +122,11 @@ export function EvalPage() {
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [copiedKind, setCopiedKind] = useState<"json" | "md" | null>(null);
+  const [archiveNotes, setArchiveNotes] = useState<string>("");
+  const [archiveMode, setArchiveMode] = useState<"manual" | "ai">("manual");
+  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [isArchiving, setIsArchiving] = useState<boolean>(false);
+  const [archiveStatus, setArchiveStatus] = useState<string>("");
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -182,7 +190,41 @@ export function EvalPage() {
 
   async function handleSelectRun(runId: string) {
     const detail = await getBenchmarkRun(runId);
-    if (detail) setActiveRun(detail);
+    if (detail) {
+      setActiveRun(detail);
+      setArchiveStatus("");
+    }
+  }
+
+  async function handleAnalyzeRun() {
+    if (!activeRun || isAnalyzing) return;
+    setIsAnalyzing(true);
+    setArchiveStatus("");
+    const res = await analyzeBenchmarkRun(activeRun.summary.id, provider);
+    setIsAnalyzing(false);
+    if (!res.ok) {
+      setArchiveStatus(`Error: ${res.detail}`);
+    } else {
+      setArchiveNotes(res.analysis);
+      setArchiveMode("ai");
+    }
+  }
+
+  async function handleArchiveRun() {
+    if (!activeRun || isArchiving) return;
+    setIsArchiving(true);
+    setArchiveStatus("");
+    const res = await archiveBenchmarkRun(
+      activeRun.summary.id,
+      archiveNotes,
+      archiveMode,
+    );
+    setIsArchiving(false);
+    if (!res.ok) {
+      setArchiveStatus(`Error: ${res.detail}`);
+    } else {
+      setArchiveStatus(`Saved to ${res.path} (ready to commit to GitHub)`);
+    }
   }
 
   async function handleDeleteRun(runId: string) {
@@ -388,40 +430,6 @@ export function EvalPage() {
             )}
           </ul>
 
-          {runs.length >= 2 && (
-            <div className="contract-box">
-              <h3>Before vs After</h3>
-              <label className="knob-item">
-                <span>Baseline</span>
-                <select
-                  className="knob-select"
-                  value={baselineId}
-                  onChange={(e) => setBaselineId(e.target.value)}
-                >
-                  {runs.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="knob-item" style={{ marginTop: "0.5rem" }}>
-                <span>Experiment</span>
-                <select
-                  className="knob-select"
-                  value={experimentId}
-                  onChange={(e) => setExperimentId(e.target.value)}
-                >
-                  {runs.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
-
           {dataset && (
             <div className="contract-box">
               <h3>Dataset</h3>
@@ -614,18 +622,75 @@ export function EvalPage() {
             )}
           </section>
 
-          {baselineSummary && experimentSummary && baselineSummary.id !== experimentSummary.id && (
+          {runs.length >= 2 && (
+            <div className="view-tabs" role="tablist" aria-label="Eval views" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={evalTab === "observability"}
+                onClick={() => setEvalTab("observability")}
+              >
+                Observability
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={evalTab === "compare"}
+                onClick={() => setEvalTab("compare")}
+              >
+                Before vs. After ({runs.length} runs)
+              </button>
+            </div>
+          )}
+
+          {evalTab === "compare" && runs.length >= 2 && (
             <section className="lesson response-panel" aria-labelledby="diff-title">
               <div className="flow-header">
                 <div>
                   <p className="lesson-position">
-                    {baselineSummary.label} -&gt; {experimentSummary.label}
+                    {baselineSummary && experimentSummary
+                      ? `${baselineSummary.label} -> ${experimentSummary.label}`
+                      : "Select two runs to compare"}
                   </p>
                   <h2 id="diff-title" className="response-heading">
                     Before vs. After Comparison
                   </h2>
                 </div>
               </div>
+
+              <div className="eval-topbar-controls" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))" }}>
+                <label className="knob-item">
+                  <span>Baseline</span>
+                  <select
+                    className="knob-select"
+                    value={baselineId}
+                    onChange={(e) => setBaselineId(e.target.value)}
+                  >
+                    {runs.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="knob-item">
+                  <span>Experiment</span>
+                  <select
+                    className="knob-select"
+                    value={experimentId}
+                    onChange={(e) => setExperimentId(e.target.value)}
+                  >
+                    {runs.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {baselineSummary && experimentSummary && baselineSummary.id !== experimentSummary.id ? (
+                <>
 
               <div className="kpi-grid">
                 {(() => {
@@ -745,10 +810,16 @@ export function EvalPage() {
                   </div>
                 </div>
               </div>
+                </>
+              ) : (
+                <p className="answer-hint">
+                  Select two different runs above to compare factual score, citation score, and latency deltas.
+                </p>
+              )}
             </section>
           )}
 
-          {activeRun && (
+          {activeRun && (evalTab === "observability" || runs.length < 2) && (
             <section className="lesson response-panel eval-full" aria-labelledby="run-results-title">
               <div className="flow-header">
                 <div>
@@ -827,6 +898,46 @@ export function EvalPage() {
                 </div>
               </div>
 
+              <div className="knobs-panel" style={{ marginTop: "0.9rem" }}>
+                <div className="knobs-header">
+                  <h3>Save Run &amp; Reason to Git (docs/eval_runs/)</h3>
+                  <div className="knobs-header-actions">
+                    <button
+                      type="button"
+                      className="knobs-reset"
+                      disabled={isAnalyzing}
+                      onClick={() => void handleAnalyzeRun()}
+                    >
+                      {isAnalyzing ? "Analyzing misses..." : "Analyze Misses with AI"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ padding: "0.3rem 0.75rem", fontSize: "0.78rem" }}
+                      disabled={isArchiving}
+                      onClick={() => void handleArchiveRun()}
+                    >
+                      {isArchiving ? "Saving..." : "Save to docs/eval_runs/"}
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  className="instructions-input"
+                  rows={4}
+                  placeholder="Write root-cause notes manually, or click 'Analyze Misses with AI' to draft them before saving to docs/eval_runs/..."
+                  value={archiveNotes}
+                  onChange={(e) => {
+                    setArchiveNotes(e.target.value);
+                    setArchiveMode("manual");
+                  }}
+                />
+                {archiveStatus && (
+                  <p className="tree-meta" style={{ marginTop: "0.45rem", color: archiveStatus.startsWith("Error:") ? "#ff6b6b" : "var(--signal)" }}>
+                    {archiveStatus}
+                  </p>
+                )}
+              </div>
+
               {allResults.length > 0 && (
                 <div className="charts-grid">
                   <div className="chart-box">
@@ -902,35 +1013,49 @@ export function EvalPage() {
                 <div className="charts-grid">
                   <div className="chart-box">
                     <h3>Accuracy by Category (%)</h3>
-                    <div className="chart-canvas-wrap">
-                      <Line
-                        options={darkLineOptions}
-                        data={{
-                          labels: categories.map((c) => `${c.category} (${c.count})`),
-                          datasets: [
-                            {
-                              label: "Factual %",
-                              data: categories.map((c) => Math.round(c.factual * 100)),
-                              borderColor: CHART_COLORS.signal,
-                              backgroundColor: CHART_COLORS.signalAlpha,
-                              pointRadius: 4,
-                              pointHoverRadius: 7,
-                              tension: 0.25,
-                              fill: true,
-                            },
-                            {
-                              label: "Citation %",
-                              data: categories.map((c) => Math.round(c.citation * 100)),
-                              borderColor: CHART_COLORS.white,
-                              backgroundColor: CHART_COLORS.whiteAlpha,
-                              pointRadius: 7,
-                              pointHoverRadius: 9,
-                              tension: 0.25,
-                              fill: true,
-                            },
-                          ],
-                        }}
-                      />
+                    <div className="category-rows">
+                      {categories.map((c) => {
+                        const factualPct = Math.round(c.factual * 100);
+                        const citationPct = Math.round(c.citation * 100);
+                        return (
+                          <div
+                            key={c.category}
+                            className="category-row"
+                            data-empty={c.count === 0}
+                          >
+                            <div className="category-row-head">
+                              <strong>{c.category}</strong>
+                              <span>
+                                {c.count > 0 ? `${c.count} questions` : "— (not run)"}
+                              </span>
+                            </div>
+                            {c.count > 0 && (
+                              <div className="category-bars">
+                                <div className="category-bar-line">
+                                  <span className="category-bar-label">Factual</span>
+                                  <div className="category-bar-track">
+                                    <div
+                                      className="category-bar-fill factual"
+                                      style={{ width: `${factualPct}%` }}
+                                    />
+                                  </div>
+                                  <strong className="category-bar-val">{factualPct}%</strong>
+                                </div>
+                                <div className="category-bar-line">
+                                  <span className="category-bar-label">Citation</span>
+                                  <div className="category-bar-track">
+                                    <div
+                                      className="category-bar-fill citation"
+                                      style={{ width: `${citationPct}%` }}
+                                    />
+                                  </div>
+                                  <strong className="category-bar-val">{citationPct}%</strong>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
