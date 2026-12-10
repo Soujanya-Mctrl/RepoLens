@@ -23,9 +23,9 @@ from agents import (
     output_guardrail,
     set_tracing_disabled,
 )
-from agents.exceptions import MaxTurnsExceeded
+from agents.exceptions import AgentsException, MaxTurnsExceeded
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.observability import RepoLensRunHooks, log_trace
 
@@ -120,10 +120,40 @@ class ToolCallTrace(BaseModel):
     output: str = ""
 
 
+class InvestigationStep(BaseModel):
+    target_path: str
+    search_query: str = ""
+    reason: str
+
+
+class InvestigationPlan(BaseModel):
+    goal: str
+    steps: list[InvestigationStep]
+    expected_files: list[str] = Field(default_factory=list)
+
+
+def _format_investigation_plan(plan: InvestigationPlan) -> str:
+    lines = [f"Goal: {plan.goal.strip()}"]
+    for idx, step in enumerate(plan.steps, start=1):
+        query_part = f" (query: `{step.search_query}`)" if step.search_query.strip() else ""
+        lines.append(f"{idx}. `{step.target_path}`{query_part} — {step.reason}")
+    if plan.expected_files:
+        lines.append(f"Expected files: {', '.join(plan.expected_files)}")
+    return "\n".join(lines)
+
+
+def _parse_plan_output(raw: object) -> tuple[str, InvestigationPlan | None]:
+    if isinstance(raw, InvestigationPlan):
+        return _format_investigation_plan(raw), raw
+    text = raw if isinstance(raw, str) else str(raw)
+    return text.strip(), None
+
+
 class AgentRunResult(BaseModel):
     answer: str
     commit_sha: str | None = None
     plan: str | None = None
+    plan_structured: InvestigationPlan | None = None
     awaiting_approval: bool = False
     tool_calls: list[ToolCallTrace] = []
     citations: list[str] = []
@@ -426,12 +456,13 @@ def create_repo_agents_by_architecture(
         name="RepoLens-Planner",
         instructions=(
             "You are a repository investigation planner. "
-            "Use list_repo_files to inspect the repository structure, then output a concise "
-            "2-4 bullet plan naming the exact file paths and search queries needed to answer the question. "
+            "Use list_repo_files to inspect the repository structure, then output a structured "
+            "InvestigationPlan naming exact target_path files, optional search_query strings, and reasons. "
             "Do not guess file contents."
         ),
         model=llm,
         tools=[list_repo_files],
+        output_type=InvestigationPlan,
         input_guardrails=[repo_input_guardrail],
         output_guardrails=[repo_output_guardrail],
     )
@@ -647,12 +678,14 @@ async def ask_repo_agent(
     pause_after_plan: bool = False,
     approved_plan: str | None = None,
     history: list[dict[str, str]] | None = None,
+    structured_output: bool = True,
 ) -> AgentRunResult:
     run_config = RunConfig(model_settings=ModelSettings(temperature=temperature))
     collected_calls: list[ToolCallTrace] = []
     effective_message = _format_message_with_history(message, history)
     prompt_for_agent = effective_message
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None
+    plan_structured: InvestigationPlan | None = None
     plan_usage: UsageMetrics | None = None
 
     try:
@@ -663,27 +696,46 @@ async def ask_repo_agent(
             )
         elif planner_agent is not None:
             plan_turns = max(2, min(3, max_turns))
-            plan_result = await Runner.run(
-                planner_agent,
-                effective_message,
-                context=context,
-                max_turns=plan_turns,
-                run_config=run_config,
-                hooks=RepoLensRunHooks(),
+            active_planner = (
+                planner_agent
+                if structured_output or getattr(planner_agent, "output_type", None) is None
+                else planner_agent.clone(output_type=None)
             )
+            try:
+                plan_result = await Runner.run(
+                    active_planner,
+                    effective_message,
+                    context=context,
+                    max_turns=plan_turns,
+                    run_config=run_config,
+                    hooks=RepoLensRunHooks(),
+                )
+            except (APIStatusError, AgentsException) as plan_err:
+                if getattr(active_planner, "output_type", None) is None:
+                    raise
+                log_trace(
+                    "agent",
+                    "planner_output_type_fallback",
+                    agent=active_planner.name,
+                    error=str(plan_err),
+                )
+                plan_result = await Runner.run(
+                    active_planner.clone(output_type=None),
+                    effective_message,
+                    context=context,
+                    max_turns=plan_turns,
+                    run_config=run_config,
+                    hooks=RepoLensRunHooks(),
+                )
             plan_usage = _extract_usage(plan_result)
             collected_calls.extend(_extract_tool_calls(list(plan_result.new_items)))
-            plan_text = (
-                plan_result.final_output
-                if isinstance(plan_result.final_output, str)
-                else str(plan_result.final_output)
-            )
-            plan_output = plan_text.strip()
+            plan_output, plan_structured = _parse_plan_output(plan_result.final_output)
             if pause_after_plan:
                 return AgentRunResult(
                     answer="Awaiting human approval of the investigation plan.",
                     commit_sha=context.commit_sha,
                     plan=plan_output,
+                    plan_structured=plan_structured,
                     awaiting_approval=True,
                     tool_calls=collected_calls,
                     citations=list(context.citations),
@@ -728,6 +780,7 @@ async def ask_repo_agent(
         answer=answer,
         commit_sha=context.commit_sha,
         plan=plan_output,
+        plan_structured=plan_structured,
         tool_calls=collected_calls,
         citations=list(context.citations),
         usage=total_usage,
@@ -747,6 +800,7 @@ async def stream_agent_events(
     pause_after_plan: bool = False,
     approved_plan: str | None = None,
     history: list[dict[str, str]] | None = None,
+    structured_output: bool = True,
 ) -> AsyncIterator[tuple[str, dict[str, object]]]:
     """Stream tool calls, tool outputs, handoffs, and text deltas from Runner.run_streamed()."""
     active_agent = (
@@ -781,8 +835,13 @@ async def stream_agent_events(
                     "architecture": architecture,
                 },
             )
+            active_planner = (
+                planner_agent
+                if structured_output or getattr(planner_agent, "output_type", None) is None
+                else planner_agent.clone(output_type=None)
+            )
             plan_result = Runner.run_streamed(
-                planner_agent,
+                active_planner,
                 effective_message,
                 context=context,
                 max_turns=max(2, min(3, max_turns)),
@@ -812,10 +871,15 @@ async def stream_agent_events(
                             tool_calls[idx].output = output_text
                         yield ("tool_output", {"index": idx + 1 if idx >= 0 else 1, "output_preview": preview, "output": output_text, "citations": list(context.citations)})
 
-            plan_text = plan_result.final_output if isinstance(plan_result.final_output, str) else str(plan_result.final_output)
+            plan_output, plan_structured = _parse_plan_output(plan_result.final_output)
             plan_usage = _extract_usage(plan_result)
-            plan_output = plan_text.strip()
-            yield ("plan", {"plan": plan_output})
+            yield (
+                "plan",
+                {
+                    "plan": plan_output,
+                    "plan_structured": plan_structured.model_dump() if plan_structured else None,
+                },
+            )
             if pause_after_plan:
                 yield (
                     "done",

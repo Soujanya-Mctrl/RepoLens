@@ -823,6 +823,7 @@ export interface BenchmarkRunSummary {
   architecture: ToolArchitecture;
   cache_enabled: boolean;
   max_file_lines: number;
+  structured_output?: boolean;
   question_count: number;
   avg_factual_score: number;
   avg_citation_score: number;
@@ -932,6 +933,7 @@ export async function runBenchmarkStream(
     architecture: ToolArchitecture;
     cache_enabled: boolean;
     max_file_lines: number;
+    structured_output?: boolean;
     max_turns: number;
     temperature: number;
     limit: number;

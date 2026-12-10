@@ -54,6 +54,7 @@ class BenchmarkRunSummary(BaseModel):
     architecture: str
     cache_enabled: bool
     max_file_lines: int
+    structured_output: bool = True
     question_count: int
     avg_factual_score: float
     avg_citation_score: float
@@ -134,6 +135,7 @@ def init_benchmark_table(db_path: Path) -> None:
                 architecture TEXT NOT NULL,
                 cache_enabled INTEGER NOT NULL,
                 max_file_lines INTEGER NOT NULL,
+                structured_output INTEGER NOT NULL DEFAULT 1,
                 question_count INTEGER NOT NULL,
                 avg_factual_score REAL NOT NULL,
                 avg_citation_score REAL NOT NULL,
@@ -158,6 +160,10 @@ def init_benchmark_table(db_path: Path) -> None:
             conn.execute(
                 "ALTER TABLE benchmark_runs ADD COLUMN analysis_mode TEXT NOT NULL DEFAULT 'manual'"
             )
+        if "structured_output" not in cols:
+            conn.execute(
+                "ALTER TABLE benchmark_runs ADD COLUMN structured_output INTEGER NOT NULL DEFAULT 1"
+            )
 
 
 def save_benchmark_run(
@@ -170,6 +176,7 @@ def save_benchmark_run(
     architecture: str,
     cache_enabled: bool,
     max_file_lines: int,
+    structured_output: bool = True,
     results: list[QuestionEvalResult],
 ) -> BenchmarkRunDetail:
     run_id = uuid.uuid4().hex[:10]
@@ -197,6 +204,7 @@ def save_benchmark_run(
         architecture=architecture,
         cache_enabled=cache_enabled,
         max_file_lines=max_file_lines,
+        structured_output=structured_output,
         question_count=count,
         avg_factual_score=avg_factual,
         avg_citation_score=avg_citation,
@@ -211,10 +219,10 @@ def save_benchmark_run(
             """
             INSERT INTO benchmark_runs (
                 id, label, dataset_name, repo, commit_sha, provider, model,
-                architecture, cache_enabled, max_file_lines, question_count,
-                avg_factual_score, avg_citation_score, avg_latency_ms,
+                architecture, cache_enabled, max_file_lines, structured_output,
+                question_count, avg_factual_score, avg_citation_score, avg_latency_ms,
                 total_cache_hits, results_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 summary.id,
@@ -227,6 +235,7 @@ def save_benchmark_run(
                 summary.architecture,
                 1 if summary.cache_enabled else 0,
                 summary.max_file_lines,
+                1 if summary.structured_output else 0,
                 summary.question_count,
                 summary.avg_factual_score,
                 summary.avg_citation_score,
@@ -252,6 +261,7 @@ def _row_to_summary(row: sqlite3.Row) -> BenchmarkRunSummary:
         architecture=row["architecture"],
         cache_enabled=bool(row["cache_enabled"]),
         max_file_lines=int(row["max_file_lines"]),
+        structured_output=bool(row["structured_output"]) if "structured_output" in row.keys() else True,
         question_count=int(row["question_count"]),
         avg_factual_score=float(row["avg_factual_score"]),
         avg_citation_score=float(row["avg_citation_score"]),

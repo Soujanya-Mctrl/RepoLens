@@ -115,6 +115,7 @@ export function EvalPage() {
   const [provider, setProvider] = useState<Provider>("ollama");
   const [architecture, setArchitecture] = useState<ToolArchitecture>("single_agent");
   const [cacheEnabled, setCacheEnabled] = useState<boolean>(false);
+  const [structuredOutput, setStructuredOutput] = useState<boolean>(true);
   const [maxFileLines, setMaxFileLines] = useState<number>(150);
   const [maxTurns, setMaxTurns] = useState<number>(6);
   const [limit, setLimit] = useState<number>(5);
@@ -304,6 +305,7 @@ export function EvalPage() {
             architecture: ev.data.architecture,
             cache_enabled: ev.data.cache_enabled,
             max_file_lines: ev.data.max_file_lines,
+            structured_output: Boolean((ev.data as { structured_output?: boolean }).structured_output ?? structuredOutput),
             question_count: 0,
             avg_factual_score: 0,
             avg_citation_score: 0,
@@ -360,6 +362,7 @@ export function EvalPage() {
         architecture,
         cache_enabled: cacheEnabled,
         max_file_lines: maxFileLines,
+        structured_output: structuredOutput,
         max_turns: maxTurns,
         temperature: 0.0,
         limit,
@@ -610,6 +613,14 @@ export function EvalPage() {
                   onChange={(e) => setCacheEnabled(e.target.checked)}
                 />
                 Enable GitHub evidence cache
+              </label>
+              <label className="stream-toggle">
+                <input
+                  type="checkbox"
+                  checked={structuredOutput}
+                  onChange={(e) => setStructuredOutput(e.target.checked)}
+                />
+                Structured output (output_type)
               </label>
               <label className="stream-toggle">
                 <input
@@ -881,7 +892,8 @@ export function EvalPage() {
                   <p className="lesson-position">
                     {activeRun.summary.provider} ({activeRun.summary.model}) ·{" "}
                     {activeRun.summary.architecture} · cache=
-                    {String(activeRun.summary.cache_enabled)} · lines=
+                    {String(activeRun.summary.cache_enabled)} · structured=
+                    {String(activeRun.summary.structured_output ?? true)} · lines=
                     {activeRun.summary.max_file_lines}
                   </p>
                   <h2 id="run-results-title" className="response-heading">

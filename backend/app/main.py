@@ -9,7 +9,16 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
+from agents import (
+    Agent,
+    ModelSettings,
+    OpenAIChatCompletionsModel,
+    RunConfig,
+    Runner,
+    set_tracing_disabled,
+)
 from agents.exceptions import (
+    AgentsException,
     InputGuardrailTripwireTriggered,
     OutputGuardrailTripwireTriggered,
 )
@@ -232,6 +241,7 @@ class ChatRequest(BaseModel):
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
     max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
     instructions: Annotated[str | None, StringConstraints(max_length=2000)] = None
+    structured_output: bool = True
 
 
 class ChatResponse(BaseModel):
@@ -316,6 +326,7 @@ class BenchmarkRunRequest(BaseModel):
     limit: Annotated[int, Field(ge=1, le=20)] = 20
     use_llm_judge: bool = False
     judge_provider: Provider = "ollama"
+    structured_output: bool = True
 
 
 class CompareResponse(BaseModel):
@@ -1110,6 +1121,29 @@ class AnalyzeRunRequest(BaseModel):
     provider: Provider = "ollama"
 
 
+class EvalRootCause(BaseModel):
+    category: Literal["network_error", "agent_tool_use", "dataset_scoring", "other"]
+    question_ids: list[str] = Field(default_factory=list)
+    summary: str
+    next_action: str
+
+
+class EvalAnalysisReport(BaseModel):
+    headline: str
+    root_causes: list[EvalRootCause] = Field(default_factory=list)
+
+
+def _format_eval_analysis(report: EvalAnalysisReport) -> str:
+    lines = [f"**{report.headline.strip()}**", ""]
+    for item in report.root_causes:
+        q_list = ", ".join(item.question_ids) if item.question_ids else "general"
+        lines.append(
+            f"- **{item.category}** (`{q_list}`): {item.summary.strip()}\n"
+            f"  - *Next:* {item.next_action.strip()}"
+        )
+    return "\n".join(lines).strip()
+
+
 class ArchiveRunRequest(BaseModel):
     notes: str = Field(default="", max_length=12000)
     analysis_mode: Literal["manual", "ai"] = "manual"
@@ -1172,14 +1206,37 @@ async def api_eval_run_analyze(
 
     client: AsyncOpenAI = bundle["client"]  # type: ignore[assignment]
     model = str(bundle["model"])
+    set_tracing_disabled(True)
+    llm = OpenAIChatCompletionsModel(model=model, openai_client=client)
+    run_config = RunConfig(model_settings=ModelSettings(temperature=0.0))
+    instructions = (
+        "You are an AI eval engineer. Group the missed questions by root cause "
+        "(network_error, agent_tool_use, dataset_scoring, other) with exact question IDs "
+        "and a concrete next_action for each group."
+    )
     try:
-        resp = await client.chat.completions.create(
-            model=model,
-            temperature=0.0,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = (resp.choices[0].message.content or "").strip()
-    except (APIConnectionError, APIStatusError, ValueError, RuntimeError) as error:
+        try:
+            analyzer = Agent(
+                name="RepoLens-EvalAnalyzer",
+                instructions=instructions,
+                model=llm,
+                output_type=EvalAnalysisReport,
+            )
+            res = await Runner.run(analyzer, prompt, max_turns=1, run_config=run_config)
+        except (APIStatusError, AgentsException):
+            plain_analyzer = Agent(
+                name="RepoLens-EvalAnalyzer-Plain",
+                instructions=instructions,
+                model=llm,
+            )
+            res = await Runner.run(plain_analyzer, prompt, max_turns=1, run_config=run_config)
+
+        raw_out = res.final_output
+        if isinstance(raw_out, EvalAnalysisReport):
+            text = _format_eval_analysis(raw_out)
+        else:
+            text = str(raw_out or "").strip()
+    except (APIConnectionError, APIStatusError, AgentsException, ValueError, RuntimeError) as error:
         raise HTTPException(
             status_code=502, detail=f"AI analysis failed: {error}"
         ) from error
@@ -1363,6 +1420,7 @@ async def api_eval_run(
                 max_turns=payload.max_turns,
                 temperature=payload.temperature,
                 planner_agent=planner,
+                structured_output=payload.structured_output,
             )
             elapsed_ms = round((time.perf_counter() - started) * 1000)
             answer = agent_res.answer.strip()
@@ -1451,6 +1509,7 @@ async def api_eval_run(
         architecture=payload.architecture,
         cache_enabled=payload.cache_enabled,
         max_file_lines=payload.max_file_lines,
+        structured_output=payload.structured_output,
         results=results,
     )
 
@@ -1502,6 +1561,7 @@ async def api_eval_run_stream(
                 "architecture": payload.architecture,
                 "cache_enabled": payload.cache_enabled,
                 "max_file_lines": payload.max_file_lines,
+                "structured_output": payload.structured_output,
                 "total": len(questions),
             },
         )
@@ -1536,6 +1596,7 @@ async def api_eval_run_stream(
                     max_turns=payload.max_turns,
                     temperature=payload.temperature,
                     planner_agent=planner,
+                    structured_output=payload.structured_output,
                 )
                 elapsed_ms = round((time.perf_counter() - started) * 1000)
                 answer = agent_res.answer.strip()
@@ -1630,6 +1691,7 @@ async def api_eval_run_stream(
             architecture=payload.architecture,
             cache_enabled=payload.cache_enabled,
             max_file_lines=payload.max_file_lines,
+            structured_output=payload.structured_output,
             results=results,
         )
         yield _format_sse("eval_done", detail.model_dump())
