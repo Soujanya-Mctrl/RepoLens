@@ -29,6 +29,17 @@ function computeP95(latencies: number[]): number {
   return sorted[idx];
 }
 
+function formatRunTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  return new Date(ts).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function formatRunMarkdown(run: BenchmarkRunDetail): string {
   const s = run.summary;
   const p95 = computeP95(run.results.map((r) => r.latency_ms));
@@ -356,6 +367,12 @@ export function EvalPage() {
 
   const baselineSummary = runs.find((r) => r.id === baselineId) ?? null;
   const experimentSummary = runs.find((r) => r.id === experimentId) ?? null;
+  const [beforeRun, afterRun] =
+    baselineSummary && experimentSummary && baselineSummary.id !== experimentSummary.id
+      ? [baselineSummary, experimentSummary].sort(
+          (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+        )
+      : [null, null];
 
   const allResults: QuestionEvalResult[] = activeRun?.results ?? [];
   const visibleResults = allResults.filter((r) =>
@@ -410,7 +427,8 @@ export function EvalPage() {
                   <strong>{r.label}</strong>
                   <span>
                     F {Math.round(r.avg_factual_score * 100)}% · C{" "}
-                    {Math.round(r.avg_citation_score * 100)}% · {r.avg_latency_ms}ms
+                    {Math.round(r.avg_citation_score * 100)}% · {r.avg_latency_ms}ms ·{" "}
+                    {formatRunTime(r.created_at)}
                   </span>
                 </button>
                 <button
@@ -648,19 +666,31 @@ export function EvalPage() {
               <div className="flow-header">
                 <div>
                   <p className="lesson-position">
-                    {baselineSummary && experimentSummary
-                      ? `${baselineSummary.label} -> ${experimentSummary.label}`
-                      : "Select two runs to compare"}
+                    {beforeRun && afterRun
+                      ? `Before (${formatRunTime(beforeRun.created_at)}) -> After (${formatRunTime(afterRun.created_at)})`
+                      : "Select two runs to compare (auto-ordered by timestamp)"}
                   </p>
                   <h2 id="diff-title" className="response-heading">
                     Before vs. After Comparison
                   </h2>
                 </div>
+                <button
+                  type="button"
+                  className="knobs-reset"
+                  onClick={() => {
+                    if (runs.length >= 2) {
+                      setBaselineId(runs[1].id);
+                      setExperimentId(runs[0].id);
+                    }
+                  }}
+                >
+                  Pair Latest vs Previous
+                </button>
               </div>
 
               <div className="eval-topbar-controls" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))" }}>
                 <label className="knob-item">
-                  <span>Baseline</span>
+                  <span>Run A (Before)</span>
                   <select
                     className="knob-select"
                     value={baselineId}
@@ -668,13 +698,13 @@ export function EvalPage() {
                   >
                     {runs.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
+                        {formatRunTime(r.created_at)} · {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
                       </option>
                     ))}
                   </select>
                 </label>
                 <label className="knob-item">
-                  <span>Experiment</span>
+                  <span>Run B (After)</span>
                   <select
                     className="knob-select"
                     value={experimentId}
@@ -682,25 +712,25 @@ export function EvalPage() {
                   >
                     {runs.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
+                        {formatRunTime(r.created_at)} · {r.label} ({r.question_count}q · cache={r.cache_enabled ? "on" : "off"})
                       </option>
                     ))}
                   </select>
                 </label>
               </div>
 
-              {baselineSummary && experimentSummary && baselineSummary.id !== experimentSummary.id ? (
+              {beforeRun && afterRun ? (
                 <>
 
               <div className="kpi-grid">
                 {(() => {
                   const fDelta = Math.round(
-                    (experimentSummary.avg_factual_score - baselineSummary.avg_factual_score) * 100,
+                    (afterRun.avg_factual_score - beforeRun.avg_factual_score) * 100,
                   );
                   const cDelta = Math.round(
-                    (experimentSummary.avg_citation_score - baselineSummary.avg_citation_score) * 100,
+                    (afterRun.avg_citation_score - beforeRun.avg_citation_score) * 100,
                   );
-                  const lDelta = experimentSummary.avg_latency_ms - baselineSummary.avg_latency_ms;
+                  const lDelta = afterRun.avg_latency_ms - beforeRun.avg_latency_ms;
                   return (
                     <>
                       <div className="kpi-card">
@@ -709,8 +739,8 @@ export function EvalPage() {
                           {fDelta > 0 ? `+${fDelta}%` : `${fDelta}%`}
                         </strong>
                         <small>
-                          {Math.round(baselineSummary.avg_factual_score * 100)}% -&gt;{" "}
-                          {Math.round(experimentSummary.avg_factual_score * 100)}%
+                          {Math.round(beforeRun.avg_factual_score * 100)}% -&gt;{" "}
+                          {Math.round(afterRun.avg_factual_score * 100)}%
                         </small>
                       </div>
                       <div className="kpi-card">
@@ -719,8 +749,8 @@ export function EvalPage() {
                           {cDelta > 0 ? `+${cDelta}%` : `${cDelta}%`}
                         </strong>
                         <small>
-                          {Math.round(baselineSummary.avg_citation_score * 100)}% -&gt;{" "}
-                          {Math.round(experimentSummary.avg_citation_score * 100)}%
+                          {Math.round(beforeRun.avg_citation_score * 100)}% -&gt;{" "}
+                          {Math.round(afterRun.avg_citation_score * 100)}%
                         </small>
                       </div>
                       <div className="kpi-card">
@@ -729,14 +759,14 @@ export function EvalPage() {
                           {lDelta > 0 ? `+${lDelta} ms` : `${lDelta} ms`}
                         </strong>
                         <small>
-                          {baselineSummary.avg_latency_ms}ms -&gt; {experimentSummary.avg_latency_ms}ms
+                          {beforeRun.avg_latency_ms}ms -&gt; {afterRun.avg_latency_ms}ms
                         </small>
                       </div>
                       <div className="kpi-card">
-                        <span>Cache hits</span>
-                        <strong>{experimentSummary.total_cache_hits}</strong>
+                        <span>Cache hits (After)</span>
+                        <strong>{afterRun.total_cache_hits}</strong>
                         <small>
-                          cache={String(experimentSummary.cache_enabled)} · lines={experimentSummary.max_file_lines}
+                          cache={String(afterRun.cache_enabled)} · lines={afterRun.max_file_lines}
                         </small>
                       </div>
                     </>
@@ -746,7 +776,7 @@ export function EvalPage() {
 
               <div className="charts-grid" style={{ marginTop: "0.85rem" }}>
                 <div className="chart-box">
-                  <h3>Accuracy: Baseline vs. Experiment (%)</h3>
+                  <h3>Accuracy: Before vs. After (%)</h3>
                   <div className="chart-canvas-wrap">
                     <Line
                       options={darkLineOptions}
@@ -754,10 +784,10 @@ export function EvalPage() {
                         labels: ["Factual %", "Citation %"],
                         datasets: [
                           {
-                            label: baselineSummary.label,
+                            label: `${beforeRun.label} (${formatRunTime(beforeRun.created_at)})`,
                             data: [
-                              Math.round(baselineSummary.avg_factual_score * 100),
-                              Math.round(baselineSummary.avg_citation_score * 100),
+                              Math.round(beforeRun.avg_factual_score * 100),
+                              Math.round(beforeRun.avg_citation_score * 100),
                             ],
                             borderColor: CHART_COLORS.white,
                             backgroundColor: CHART_COLORS.whiteAlpha,
@@ -766,10 +796,10 @@ export function EvalPage() {
                             fill: true,
                           },
                           {
-                            label: experimentSummary.label,
+                            label: `${afterRun.label} (${formatRunTime(afterRun.created_at)})`,
                             data: [
-                              Math.round(experimentSummary.avg_factual_score * 100),
-                              Math.round(experimentSummary.avg_citation_score * 100),
+                              Math.round(afterRun.avg_factual_score * 100),
+                              Math.round(afterRun.avg_citation_score * 100),
                             ],
                             borderColor: CHART_COLORS.signal,
                             backgroundColor: CHART_COLORS.signalAlpha,
@@ -789,13 +819,16 @@ export function EvalPage() {
                     <Line
                       options={darkLineOptions}
                       data={{
-                        labels: [baselineSummary.label, `${experimentSummary.label} (exp)`],
+                        labels: [
+                          `${beforeRun.label} (${formatRunTime(beforeRun.created_at)})`,
+                          `${afterRun.label} (${formatRunTime(afterRun.created_at)})`,
+                        ],
                         datasets: [
                           {
                             label: "Avg Latency (ms)",
                             data: [
-                              baselineSummary.avg_latency_ms,
-                              experimentSummary.avg_latency_ms,
+                              beforeRun.avg_latency_ms,
+                              afterRun.avg_latency_ms,
                             ],
                             borderColor: CHART_COLORS.signal,
                             backgroundColor: CHART_COLORS.signalAlpha,
