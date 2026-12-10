@@ -304,6 +304,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [maxTurns, setMaxTurns] = useState<number>(6);
   const [temperature, setTemperature] = useState<number>(0.2);
   const [maxFileLines, setMaxFileLines] = useState<number>(200);
+  const [structuredOutput, setStructuredOutput] = useState<boolean>(true);
   const [customInstructions, setCustomInstructions] = useState<string>("");
   const [streamLive, setStreamLive] = useState<boolean>(true);
   const [liveAnswer, setLiveAnswer] = useState<string>("");
@@ -429,6 +430,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
           instructions: customInstructions || undefined,
+          structured_output: mode === "repo-chat" ? structuredOutput : undefined,
         },
         handleStreamEvent,
         controller.signal,
@@ -445,6 +447,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           temperature,
           max_file_lines: mode === "repo-chat" ? maxFileLines : undefined,
           instructions: customInstructions || undefined,
+          structured_output: mode === "repo-chat" ? structuredOutput : undefined,
         },
         controller.signal,
       );
@@ -781,6 +784,17 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                           </option>
                         </select>
                       </label>
+
+                      {(architecture === "plan_execute" || architecture === "hitl") && (
+                        <label className="stream-toggle knob-full">
+                          <input
+                            type="checkbox"
+                            checked={structuredOutput}
+                            onChange={(e) => setStructuredOutput(e.target.checked)}
+                          />
+                          Structured planner output (output_type)
+                        </label>
+                      )}
 
                       <label className="knob-item">
                         <span>

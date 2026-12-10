@@ -52,6 +52,7 @@ export interface ChatOptions {
   temperature?: number;
   max_file_lines?: number;
   instructions?: string;
+  structured_output?: boolean;
 }
 
 export async function executeChat(
@@ -77,6 +78,7 @@ export async function executeChat(
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
   if (options?.instructions?.trim()) payload.instructions = options.instructions.trim();
+  if (options?.structured_output !== undefined) payload.structured_output = options.structured_output;
 
   try {
     const response = await fetch(`${apiOrigin}/api/chat`, {
@@ -301,6 +303,7 @@ export async function executeChatStream(
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
   if (options?.max_file_lines !== undefined) payload.max_file_lines = options.max_file_lines;
   if (options?.instructions?.trim()) payload.instructions = options.instructions.trim();
+  if (options?.structured_output !== undefined) payload.structured_output = options.structured_output;
 
   try {
     const response = await fetch(`${apiOrigin}/api/chat/stream`, {

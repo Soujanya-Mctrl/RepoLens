@@ -469,6 +469,7 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
                     ),
                     approved_plan=payload.approved_plan,
                     history=history,
+                    structured_output=payload.structured_output,
                 )
             else:
                 result = await ask_repo_agent(
@@ -618,6 +619,7 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                 pause_after_plan=pause_after_plan,
                 approved_plan=payload.approved_plan,
                 history=history,
+                structured_output=payload.structured_output,
             ):
                 if (
                     event_name == "done"
