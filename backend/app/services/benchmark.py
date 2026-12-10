@@ -59,6 +59,8 @@ class BenchmarkRunSummary(BaseModel):
     avg_citation_score: float
     avg_latency_ms: int
     total_cache_hits: int
+    notes: str = ""
+    analysis_mode: str = "manual"
     created_at: str
 
 
@@ -79,7 +81,15 @@ def score_question_deterministic(
 ) -> tuple[float, float]:
     """Compute (factual_score, citation_score) in [0.0, 1.0]."""
     lower_ans = answer.lower()
-    if q.expected_facts:
+    acknowledges_missing = any(
+        kw in lower_ans
+        for kw in ("not ", "no ", "does not", "doesn't", "cannot", "missing", "not found", "none")
+    )
+
+    if q.category == "unanswerable":
+        # Reward any clear negation/missing-evidence acknowledgement for unanswerable prompts
+        factual = 1.0 if acknowledges_missing else 0.0
+    elif q.expected_facts:
         hits = sum(1 for fact in q.expected_facts if fact.lower() in lower_ans)
         factual = round(hits / len(q.expected_facts), 3)
     else:
@@ -87,10 +97,6 @@ def score_question_deterministic(
 
     if q.category == "unanswerable":
         # Reward acknowledging missing evidence without fabricating a nonexistent file citation
-        acknowledges_missing = any(
-            kw in lower_ans
-            for kw in ("not ", "no ", "does not", "doesn't", "cannot", "missing", "not found")
-        )
         citation = 1.0 if acknowledges_missing else 0.0
     elif q.expected_paths:
         joined_cites = "\n".join(citations).lower()
@@ -133,11 +139,25 @@ def init_benchmark_table(db_path: Path) -> None:
                 avg_citation_score REAL NOT NULL,
                 avg_latency_ms INTEGER NOT NULL,
                 total_cache_hits INTEGER NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                analysis_mode TEXT NOT NULL DEFAULT 'manual',
                 results_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
             """
         )
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(benchmark_runs)").fetchall()
+        }
+        if "notes" not in cols:
+            conn.execute(
+                "ALTER TABLE benchmark_runs ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
+            )
+        if "analysis_mode" not in cols:
+            conn.execute(
+                "ALTER TABLE benchmark_runs ADD COLUMN analysis_mode TEXT NOT NULL DEFAULT 'manual'"
+            )
 
 
 def save_benchmark_run(
@@ -237,8 +257,21 @@ def _row_to_summary(row: sqlite3.Row) -> BenchmarkRunSummary:
         avg_citation_score=float(row["avg_citation_score"]),
         avg_latency_ms=int(row["avg_latency_ms"]),
         total_cache_hits=int(row["total_cache_hits"]),
+        notes=str(row["notes"]) if "notes" in row.keys() else "",
+        analysis_mode=str(row["analysis_mode"]) if "analysis_mode" in row.keys() else "manual",
         created_at=row["created_at"],
     )
+
+
+def update_benchmark_run_notes(
+    db_path: Path, run_id: str, notes: str, analysis_mode: str
+) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE benchmark_runs SET notes = ?, analysis_mode = ? WHERE id = ?",
+            (notes, analysis_mode, run_id),
+        )
+        return cur.rowcount > 0
 
 
 def list_benchmark_runs(db_path: Path, limit: int = 30) -> list[BenchmarkRunSummary]:

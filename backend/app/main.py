@@ -38,6 +38,7 @@ from app.services.benchmark import (
     load_eval_dataset,
     save_benchmark_run,
     score_question_deterministic,
+    update_benchmark_run_notes,
 )
 from app.services.evaluator import (
     EvaluatedCandidate,
@@ -1077,13 +1078,15 @@ async def api_eval_run_analyze(
     ]
     if not misses:
         s = detail.summary
-        return {
-            "analysis": (
-                f"- **100% pass rate** across all {s.question_count} questions "
-                f"(avg latency {s.avg_latency_ms} ms, {s.total_cache_hits} cache hits).\n"
-                "- **Next check:** Compare against `max_file_lines` or a different architecture for latency/cost gains."
-            )
-        }
+        text = (
+            f"- **100% pass rate** across all {s.question_count} questions "
+            f"(avg latency {s.avg_latency_ms} ms, {s.total_cache_hits} cache hits).\n"
+            "- **Next check:** Compare against `max_file_lines` or a different architecture for latency/cost gains."
+        )
+        update_benchmark_run_notes(
+            request.app.state.settings.sqlite_db_path, run_id, text, "ai"
+        )
+        return {"analysis": text}
 
     miss_lines = []
     for r in misses[:12]:
@@ -1118,22 +1121,39 @@ async def api_eval_run_analyze(
             status_code=502, detail=f"AI analysis failed: {error}"
         ) from error
 
-    return {"analysis": text or "No analysis returned."}
+    analysis_text = text or "No analysis returned."
+    update_benchmark_run_notes(
+        request.app.state.settings.sqlite_db_path, run_id, analysis_text, "ai"
+    )
+    return {"analysis": analysis_text}
 
 
 @app.post("/api/eval/runs/{run_id}/archive")
 async def api_eval_run_archive(
     run_id: str, payload: ArchiveRunRequest, request: Request
-) -> dict[str, str]:
-    detail = get_benchmark_run(request.app.state.settings.sqlite_db_path, run_id)
+) -> dict[str, object]:
+    db_path = request.app.state.settings.sqlite_db_path
+    detail = get_benchmark_run(db_path, run_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="Benchmark run not found.")
+
+    update_benchmark_run_notes(
+        db_path, run_id, payload.notes.strip(), payload.analysis_mode
+    )
 
     s = detail.summary
     slug = re.sub(r"[^a-z0-9-_]+", "-", (s.label or s.id).lower()).strip("-") or "run"
     filename = f"{s.id}_{slug}.md"
     archive_dir = _eval_archive_dir()
-    archive_dir.mkdir(parents=True, exist_ok=True)
+    archived_path: str | None = None
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return {
+            "stored_in_db": True,
+            "path": None,
+            "filename": filename,
+        }
 
     latencies = sorted(r.latency_ms for r in detail.results)
     p95 = latencies[min(len(latencies) - 1, int(0.95 * (len(latencies) - 1)))] if latencies else 0
@@ -1191,6 +1211,7 @@ async def api_eval_run_archive(
             )
 
     (archive_dir / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    archived_path = f"docs/eval_runs/{filename}"
 
     readme_path = archive_dir / "README.md"
     row_line = (
@@ -1218,7 +1239,11 @@ async def api_eval_run_archive(
             encoding="utf-8",
         )
 
-    return {"path": f"docs/eval_runs/{filename}", "filename": filename}
+    return {
+        "stored_in_db": True,
+        "path": archived_path,
+        "filename": filename,
+    }
 
 
 @app.post("/api/eval/run")

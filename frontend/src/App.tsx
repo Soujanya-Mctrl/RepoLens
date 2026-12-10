@@ -1,11 +1,32 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { BackendStatus } from "./components/BackendStatus";
-import { ArchitecturePage } from "./features/architecture/ArchitecturePage";
-import { ComparePage } from "./features/compare/ComparePage";
-import { EvalPage } from "./features/eval/EvalPage";
-import { ExplorerPage } from "./features/explorer/ExplorerPage";
-import { LearningPage } from "./features/learning/LearningPage";
 import { WorkbenchPage } from "./features/workbench/WorkbenchPage";
+
+const ArchitecturePage = lazy(() =>
+  import("./features/architecture/ArchitecturePage").then((m) => ({
+    default: m.ArchitecturePage,
+  })),
+);
+const ComparePage = lazy(() =>
+  import("./features/compare/ComparePage").then((m) => ({
+    default: m.ComparePage,
+  })),
+);
+const EvalPage = lazy(() =>
+  import("./features/eval/EvalPage").then((m) => ({
+    default: m.EvalPage,
+  })),
+);
+const ExplorerPage = lazy(() =>
+  import("./features/explorer/ExplorerPage").then((m) => ({
+    default: m.ExplorerPage,
+  })),
+);
+const LearningPage = lazy(() =>
+  import("./features/learning/LearningPage").then((m) => ({
+    default: m.LearningPage,
+  })),
+);
 
 type Route = "/" | "/explorer" | "/compare" | "/eval" | "/learn" | "/architecture";
 
@@ -123,19 +144,21 @@ export function App() {
         </div>
       </header>
 
-      {route === "/learn" ? (
-        <LearningPage onNavigate={navigate} />
-      ) : route === "/explorer" ? (
-        <ExplorerPage />
-      ) : route === "/compare" ? (
-        <ComparePage />
-      ) : route === "/eval" ? (
-        <EvalPage />
-      ) : route === "/architecture" ? (
-        <ArchitecturePage />
-      ) : (
-        <WorkbenchPage onNavigate={navigate} />
-      )}
+      <Suspense fallback={<main className="frame"><p className="tree-meta">Loading view...</p></main>}>
+        {route === "/learn" ? (
+          <LearningPage onNavigate={navigate} />
+        ) : route === "/explorer" ? (
+          <ExplorerPage />
+        ) : route === "/compare" ? (
+          <ComparePage />
+        ) : route === "/eval" ? (
+          <EvalPage />
+        ) : route === "/architecture" ? (
+          <ArchitecturePage />
+        ) : (
+          <WorkbenchPage onNavigate={navigate} />
+        )}
+      </Suspense>
     </>
   );
 }

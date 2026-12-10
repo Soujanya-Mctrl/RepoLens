@@ -443,7 +443,7 @@ def test_eval_dataset_and_benchmark_run_endpoints(client, monkeypatch, tmp_path)
 
     async def fake_ask_repo(_agent, _message, context, **_kwargs):
         return AgentRunResult(
-            answer="click uses flit_core and requires Python 3.10.",
+            answer="click uses flit_core and requires Python 3.11.",
             commit_sha=context.commit_sha,
             tool_calls=[],
             citations=[f"https://github.com/pallets/click/blob/{context.commit_sha}/pyproject.toml"],
@@ -480,7 +480,7 @@ def test_eval_run_stream_emits_question_events_and_saves(client, monkeypatch, tm
 
     async def fake_ask_repo(_agent, _message, context, **_kwargs):
         return AgentRunResult(
-            answer="click uses flit_core and requires Python 3.10.",
+            answer="click uses flit_core and requires Python 3.11.",
             commit_sha=context.commit_sha,
             tool_calls=[],
             citations=[f"https://github.com/pallets/click/blob/{context.commit_sha}/pyproject.toml"],

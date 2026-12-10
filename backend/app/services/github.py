@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 from typing import Any, Literal
@@ -86,11 +87,28 @@ async def _github_get(
     *,
     params: dict[str, str] | None = None,
 ) -> Any:
-    """Perform a GET request against the GitHub REST API and map common errors."""
-    try:
-        response = await client.get(path, params=params)
-    except httpx.HTTPError as error:
-        raise GitHubUpstreamError(f"GitHub request failed: {error}") from error
+    """Perform a GET request against the GitHub REST API with retry on transient errors."""
+    last_error: Exception | None = None
+    response: httpx.Response | None = None
+    for attempt in range(3):
+        try:
+            response = await client.get(path, params=params)
+        except httpx.TransportError as error:
+            last_error = error
+            if attempt < 2:
+                await asyncio.sleep(0.4 * (2**attempt))
+                continue
+            raise GitHubUpstreamError(f"GitHub request failed: {error}") from error
+        except httpx.HTTPError as error:
+            raise GitHubUpstreamError(f"GitHub request failed: {error}") from error
+
+        if response.status_code in {502, 503, 504} and attempt < 2:
+            await asyncio.sleep(0.4 * (2**attempt))
+            continue
+        break
+
+    if response is None:
+        raise GitHubUpstreamError(f"GitHub request failed: {last_error}")
 
     if response.status_code == 404:
         raise RepoNotFoundError("Repository, commit, or path not found on GitHub.")

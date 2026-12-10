@@ -145,6 +145,11 @@ export function EvalPage() {
     return () => abortRef.current?.abort();
   }, []);
 
+  useEffect(() => {
+    setArchiveNotes(activeRun?.summary.notes ?? "");
+    setArchiveMode(activeRun?.summary.analysis_mode ?? "manual");
+  }, [activeRun?.summary.id]);
+
   async function loadInitial() {
     const [ds, savedRuns] = await Promise.all([
       fetchEvalDataset(),
@@ -218,6 +223,7 @@ export function EvalPage() {
     } else {
       setArchiveNotes(res.analysis);
       setArchiveMode("ai");
+      setArchiveStatus("AI analysis saved to SQLite.");
     }
   }
 
@@ -234,7 +240,23 @@ export function EvalPage() {
     if (!res.ok) {
       setArchiveStatus(`Error: ${res.detail}`);
     } else {
-      setArchiveStatus(`Saved to ${res.path} (ready to commit to GitHub)`);
+      setActiveRun((prev) =>
+        prev
+          ? {
+              ...prev,
+              summary: {
+                ...prev.summary,
+                notes: archiveNotes.trim(),
+                analysis_mode: archiveMode,
+              },
+            }
+          : prev,
+      );
+      setArchiveStatus(
+        res.path
+          ? `Saved to SQLite & ${res.path}`
+          : "Saved to SQLite (use Download MD/JSON in deployed mode).",
+      );
     }
   }
 

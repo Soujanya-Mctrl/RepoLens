@@ -828,6 +828,8 @@ export interface BenchmarkRunSummary {
   avg_citation_score: number;
   avg_latency_ms: number;
   total_cache_hits: number;
+  notes?: string;
+  analysis_mode?: "manual" | "ai";
   created_at: string;
 }
 
@@ -1026,7 +1028,7 @@ export async function archiveBenchmarkRun(
   runId: string,
   notes: string,
   analysisMode: "manual" | "ai",
-): Promise<{ ok: true; path: string } | { ok: false; detail: string }> {
+): Promise<{ ok: true; path: string | null; storedInDb: boolean } | { ok: false; detail: string }> {
   try {
     const response = await fetch(`${apiOrigin}/api/eval/runs/${runId}/archive`, {
       method: "POST",
@@ -1040,7 +1042,11 @@ export async function archiveBenchmarkRun(
         detail: String(data?.detail ?? `HTTP ${response.status}`),
       };
     }
-    return { ok: true, path: String(data?.path ?? "") };
+    return {
+      ok: true,
+      path: data?.path ? String(data.path) : null,
+      storedInDb: Boolean(data?.stored_in_db ?? true),
+    };
   } catch {
     return { ok: false, detail: "Could not reach FastAPI at http://localhost:8000." };
   }
