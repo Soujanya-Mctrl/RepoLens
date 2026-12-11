@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RequestFlowDiagram, type WorkbenchMode } from "../../components/RequestFlowDiagram";
 import {
+  type AgentEngine,
   type ApiExchange,
   type ChatStreamEvent,
   type ToolArchitecture,
@@ -316,6 +317,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
   const [filePath, setFilePath] = useState<string>("README.md");
   const [commitSha, setCommitSha] = useState<string>("");
   const [architecture, setArchitecture] = useState<ToolArchitecture>("single_agent");
+  const [engine, setEngine] = useState<AgentEngine>("openai_agents");
   const [maxTurns, setMaxTurns] = useState<number>(6);
   const [temperature, setTemperature] = useState<number>(0.2);
   const [maxFileLines, setMaxFileLines] = useState<number>(200);
@@ -471,6 +473,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
           architecture: mode === "repo-chat" ? architecture : undefined,
+          engine: mode === "repo-chat" ? engine : undefined,
           approved_plan: mode === "repo-chat" ? approvedPlanOverride : undefined,
           max_turns: maxTurns,
           temperature,
@@ -488,6 +491,7 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
           repo: mode === "repo-chat" ? repoSlug : undefined,
           commit: mode === "repo-chat" ? commitSha : undefined,
           architecture: mode === "repo-chat" ? architecture : undefined,
+          engine: mode === "repo-chat" ? engine : undefined,
           approved_plan: mode === "repo-chat" ? approvedPlanOverride : undefined,
           max_turns: maxTurns,
           temperature,
@@ -827,6 +831,24 @@ export function WorkbenchPage({ onNavigate }: WorkbenchPageProps) {
                           </option>
                           <option value="hitl">
                             Human-in-the-Loop (Planner -&gt; Human Gate -&gt; Executor)
+                          </option>
+                        </select>
+                      </label>
+
+                      <label className="knob-item knob-full">
+                        <span>
+                          Agent engine <strong>{engine}</strong>
+                        </span>
+                        <select
+                          className="knob-select"
+                          value={engine}
+                          onChange={(e) => setEngine(e.target.value as AgentEngine)}
+                        >
+                          <option value="openai_agents">
+                            OpenAI Agents SDK (default)
+                          </option>
+                          <option value="pydantic_ai">
+                            Pydantic AI (V2 Phase 03 · deps_type + retry)
                           </option>
                         </select>
                       </label>

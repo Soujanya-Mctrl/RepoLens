@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Line, Radar } from "react-chartjs-2";
 import { SidebarFaq } from "../../components/SidebarFaq";
 import {
+  type AgentEngine,
   type CompareResponse,
   type CompareResultItem,
   type CompareStreamEvent,
@@ -30,6 +31,11 @@ const ALL_PROVIDERS: Array<{ id: Provider; label: string }> = [
   { id: "groq", label: "Groq (cloud)" },
 ];
 
+const ALL_ENGINES: Array<{ id: AgentEngine; label: string }> = [
+  { id: "openai_agents", label: "OpenAI Agents SDK" },
+  { id: "pydantic_ai", label: "Pydantic AI" },
+];
+
 const EVAL_PRESETS = [
   {
     id: "pyproject",
@@ -53,11 +59,17 @@ const EVAL_PRESETS = [
   },
 ];
 
-type CompareAxis = "architectures" | "providers";
+type CompareAxis = "architectures" | "providers" | "engines" | "structured";
 type RunTag = "warm" | "cold-start";
 type HumanVerdict = "pass" | "partial" | "fail";
 
 function formatTargetLabel(item: CompareResultItem, axis: CompareAxis): string {
+  if (axis === "structured") {
+    return item.structured_output === false ? "output_type = false" : "output_type = true";
+  }
+  if (axis === "engines") {
+    return item.engine === "pydantic_ai" ? "Pydantic AI" : "OpenAI Agents SDK";
+  }
   return axis === "providers"
     ? `${item.provider}${item.model ? ` (${item.model})` : ""}`
     : item.architecture;
@@ -82,6 +94,7 @@ export function ComparePage() {
     "groq",
   ]);
   const [singleArch, setSingleArch] = useState<ToolArchitecture>("single_agent");
+  const [singleEngine, setSingleEngine] = useState<AgentEngine>("pydantic_ai");
   const [runTag, setRunTag] = useState<RunTag>("warm");
 
   const [parallel, setParallel] = useState<boolean>(true);
@@ -141,49 +154,69 @@ export function ComparePage() {
 
     const activeProviders =
       compareAxis === "providers" ? selectedProviders : [singleProvider];
+    const structuredArch: ToolArchitecture =
+      singleArch === "hitl" ? "hitl" : "plan_execute";
     const activeArchs =
-      compareAxis === "providers" ? [singleArch] : selectedArchs;
+      compareAxis === "architectures"
+        ? selectedArchs
+        : [compareAxis === "structured" ? structuredArch : singleArch];
+    const activeEngines: AgentEngine[] =
+      compareAxis === "engines"
+        ? ["openai_agents", "pydantic_ai"]
+        : [compareAxis === "structured" ? singleEngine : "openai_agents"];
+    const activeStructured: boolean[] =
+      compareAxis === "structured" ? [true, false] : [true];
+
+    const makeStub = (
+      targetId: string,
+      prov: Provider,
+      arch: ToolArchitecture,
+      eng: AgentEngine,
+      so: boolean,
+    ): CompareResultItem => ({
+      target_id: targetId,
+      architecture: arch,
+      engine: eng,
+      structured_output: so,
+      provider: prov,
+      model: "",
+      status: "running",
+      latency_ms: 0,
+      ttft_ms: null,
+      usage: null,
+      tool_call_count: 0,
+      citation_count: 0,
+      answer_chars: 0,
+      has_citations: false,
+      answer: "",
+      plan: null,
+      tool_calls: [],
+      citations: [],
+      error: null,
+    });
 
     const initialTargets: CompareResultItem[] =
-      compareAxis === "providers"
-        ? activeProviders.map((prov) => ({
-            target_id: `${prov}:${singleArch}`,
-            architecture: singleArch,
-            provider: prov,
-            model: "",
-            status: "running",
-            latency_ms: 0,
-            ttft_ms: null,
-            usage: null,
-            tool_call_count: 0,
-            citation_count: 0,
-            answer_chars: 0,
-            has_citations: false,
-            answer: "",
-            plan: null,
-            tool_calls: [],
-            citations: [],
-            error: null,
-          }))
-        : activeArchs.map((arch) => ({
-            target_id: `${singleProvider}:${arch}`,
-            architecture: arch,
-            provider: singleProvider,
-            model: "",
-            status: "running",
-            latency_ms: 0,
-            ttft_ms: null,
-            usage: null,
-            tool_call_count: 0,
-            citation_count: 0,
-            answer_chars: 0,
-            has_citations: false,
-            answer: "",
-            plan: null,
-            tool_calls: [],
-            citations: [],
-            error: null,
-          }));
+      compareAxis === "structured"
+        ? activeStructured.map((so) =>
+            makeStub(
+              `${singleProvider}:${structuredArch}:${singleEngine}:${so ? "structured" : "plain"}`,
+              singleProvider,
+              structuredArch,
+              singleEngine,
+              so,
+            ),
+          )
+        : compareAxis === "engines"
+          ? activeEngines.map((eng) =>
+              makeStub(`${singleProvider}:${singleArch}:${eng}`, singleProvider, singleArch, eng, true),
+            )
+          : compareAxis === "providers"
+            ? activeProviders.map((prov) =>
+                makeStub(`${prov}:${singleArch}`, prov, singleArch, "openai_agents", true),
+              )
+            : activeArchs.map((arch) =>
+                makeStub(`${singleProvider}:${arch}`, singleProvider, arch, "openai_agents", true),
+              );
 
     setReport({
       repo: repoSlug.trim(),
@@ -330,6 +363,8 @@ export function ComparePage() {
         commit: commitSha.trim() || undefined,
         providers: activeProviders,
         architectures: activeArchs,
+        engines: activeEngines,
+        structured_outputs: activeStructured,
         max_turns: maxTurns,
         temperature,
         max_file_lines: maxFileLines,
@@ -406,7 +441,7 @@ export function ComparePage() {
       const ttftStr =
         r.ttft_ms !== null && r.ttft_ms !== undefined ? String(r.ttft_ms) : "N/A";
       const tag = r.provider === "ollama" ? runTag : "cloud";
-      return `| ${r.provider}:${r.architecture} | ${r.model || "N/A"} | ${tag} | ${r.status} | ${ttftStr} | ${r.latency_ms} | ${r.tool_call_count} | ${r.citation_count} | ${tokStr} | ${judgeStr} | ${bertStr} |`;
+      return `| ${formatTargetLabel(r, compareAxis)} | ${r.model || "N/A"} | ${tag} | ${r.status} | ${ttftStr} | ${r.latency_ms} | ${r.tool_call_count} | ${r.citation_count} | ${tokStr} | ${judgeStr} | ${bertStr} |`;
     });
     const md = `**Repo:** \`${report.repo}\` @ \`${report.commit_sha.slice(0, 10)}\`\n**Prompt:** ${message.trim()}\n\n${header}\n${rows.join("\n")}`;
     void navigator.clipboard?.writeText(md).then(() => {
@@ -469,6 +504,22 @@ export function ComparePage() {
             >
               Ollama vs Groq
             </button>
+            <button
+              type="button"
+              className="verdict-btn"
+              data-active={compareAxis === "engines"}
+              onClick={() => setCompareAxis("engines")}
+            >
+              OpenAI vs Pydantic AI
+            </button>
+            <button
+              type="button"
+              className="verdict-btn"
+              data-active={compareAxis === "structured"}
+              onClick={() => setCompareAxis("structured")}
+            >
+              output_type (true vs false)
+            </button>
           </div>
 
           <h2>Eval presets</h2>
@@ -493,7 +544,81 @@ export function ComparePage() {
             ))}
           </ol>
 
-          {compareAxis === "architectures" ? (
+          {compareAxis === "structured" ? (
+            <>
+              <div className="contract-box">
+                <h3>Provider</h3>
+                <select
+                  className="knob-select"
+                  value={singleProvider}
+                  onChange={(e) => setSingleProvider(e.target.value as Provider)}
+                >
+                  {ALL_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Engine</h3>
+                <select
+                  className="knob-select"
+                  value={singleEngine}
+                  onChange={(e) => setSingleEngine(e.target.value as AgentEngine)}
+                >
+                  {ALL_ENGINES.map((eng) => (
+                    <option key={eng.id} value={eng.id}>
+                      {eng.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Planner comparison</h3>
+                <p className="field-hint">
+                  Runs plan_execute with output_type = true vs output_type = false
+                </p>
+              </div>
+            </>
+          ) : compareAxis === "engines" ? (
+            <>
+              <div className="contract-box">
+                <h3>Provider</h3>
+                <select
+                  className="knob-select"
+                  value={singleProvider}
+                  onChange={(e) => setSingleProvider(e.target.value as Provider)}
+                >
+                  {ALL_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Architecture</h3>
+                <select
+                  className="knob-select"
+                  value={singleArch}
+                  onChange={(e) => setSingleArch(e.target.value as ToolArchitecture)}
+                >
+                  {ALL_ARCHITECTURES.map((arch) => (
+                    <option key={arch.id} value={arch.id}>
+                      {arch.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Engines</h3>
+                <p className="field-hint">
+                  {ALL_ENGINES.map((e) => e.label).join(" vs ")}
+                </p>
+              </div>
+            </>
+          ) : compareAxis === "architectures" ? (
             <>
               <div className="contract-box">
                 <h3>Provider</h3>
@@ -591,9 +716,13 @@ export function ComparePage() {
             <div className="lesson-heading">
               <p className="lesson-position">
                 POST /api/chat/compare/stream ·{" "}
-                {compareAxis === "providers"
-                  ? `${selectedProviders.join(" vs ")} (${singleArch})`
-                  : `${selectedArchs.length} architectures (${singleProvider})`}
+                {compareAxis === "structured"
+                  ? `output_type = true vs false (${singleProvider} · ${singleEngine} · ${singleArch === "hitl" ? "hitl" : "plan_execute"})`
+                  : compareAxis === "engines"
+                    ? `OpenAI Agents SDK vs Pydantic AI (${singleProvider} · ${singleArch})`
+                    : compareAxis === "providers"
+                      ? `${selectedProviders.join(" vs ")} (${singleArch})`
+                      : `${selectedArchs.length} architectures (${singleProvider})`}
               </p>
               <h2 id="compare-composer-title">Benchmark prompt</h2>
             </div>
@@ -770,7 +899,7 @@ export function ComparePage() {
                         options={darkLineOptions}
                         data={{
                           labels: results.map((r) =>
-                            compareAxis === "providers" ? r.provider : r.architecture,
+                            formatTargetLabel(r, compareAxis),
                           ),
                           datasets: [
                             {
@@ -807,7 +936,7 @@ export function ComparePage() {
                         options={darkLineOptions}
                         data={{
                           labels: results.map((r) =>
-                            compareAxis === "providers" ? r.provider : r.architecture,
+                            formatTargetLabel(r, compareAxis),
                           ),
                           datasets: [
                             {
@@ -866,7 +995,7 @@ export function ComparePage() {
                             );
                             return {
                               label:
-                                compareAxis === "providers" ? r.provider : r.architecture,
+                                formatTargetLabel(r, compareAxis),
                               data: [speedScore, citeScore, effScore, detailScore],
                               borderColor: color.border,
                               backgroundColor: color.bg,
@@ -940,7 +1069,7 @@ export function ComparePage() {
                         return (
                           <tr key={item.target_id}>
                             <td>
-                              <strong>{item.provider}:{item.architecture}</strong>
+                              <strong>{formatTargetLabel(item, compareAxis)}</strong>
                             </td>
                             <td>{item.model || "N/A"}</td>
                             <td>
@@ -1019,7 +1148,7 @@ export function ComparePage() {
                             {item.latency_ms} ms · {item.tool_call_count} tools ·{" "}
                             {item.citation_count} citations
                           </p>
-                          <h3 className="compare-card-title">{item.architecture}</h3>
+                          <h3 className="compare-card-title">{formatTargetLabel(item, compareAxis)}</h3>
                         </div>
                         <span
                           className="status-badge"

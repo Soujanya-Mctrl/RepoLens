@@ -64,9 +64,11 @@ Expect HTTP `200 OK` and a JSON object with an `answer` string. The first model 
 - [What I Learned So Far](docs/learned-so-far.md) — Running log of concepts, failure modes, relative file links, and remaining v2 steps.
 - [Eval Runs Archive](docs/eval_runs/README.md) — Archived benchmark reports with root-cause notes.
 - [OpenAI Agents SDK in RepoLens](docs/agents-sdk.md) — SDK primitives unlocked so far (`@function_tool`, `RunContextWrapper`, `Runner.run_streamed()`, `RunHooks`, `@input_guardrail`, `@output_guardrail`, `Usage`, `RunConfig`).
+- [Pydantic AI vs. OpenAI Agents SDK](docs/pydantic-ai-vs-openai-agents.md) — What Pydantic AI is, side-by-side comparison, pros & cons, and when to use which.
 
 ## Recent Updates & Fixes
 
+- **V2 Phase 03 (Pydantic AI Parity)**: Added `engine="pydantic_ai"` (`backend/app/agents/pydantic_repo_agent.py`) alongside `"openai_agents"` with typed `RepoDeps` (`RunContext[RepoDeps]`), `ToolOutput(InvestigationPlan)` / `PromptedOutput` validation retries, SQLite `engine` persistence in `benchmark_runs`, Engine selectors on `/` and `/eval`, and a side-by-side diagram on `/architecture`.
 - **V2 Structured Outputs (`output_type`)**: Added Pydantic `InvestigationPlan` on `RepoLens-Planner` and `EvalAnalysisReport` on `POST /api/eval/runs/{run_id}/analyze`, with automatic fallback to `output_type=None` in both `ask_repo_agent` and `stream_agent_events` (`POST /api/chat/stream`) when local Ollama models reject `json_schema` alongside tools.
 - **Structured vs. Unstructured Toggle**: Retained both modes via the `structured_output` knob on `/eval` and `/` (`plan_execute` / `hitl`) for side-by-side Before vs. After benchmarking.
 - **2-Stage `plan_execute` Fix**: Updated `RepoLens-Planner` and `RepoLens-Executor` instructions so Stage 1 outputs concrete target paths for Stage 2's `read_repo_file` / `search_repo_file` tools instead of claiming files can't be read.

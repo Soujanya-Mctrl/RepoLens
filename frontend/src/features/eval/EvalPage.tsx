@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Line } from "react-chartjs-2";
 import { SidebarFaq } from "../../components/SidebarFaq";
 import {
+  type AgentEngine,
   type BenchmarkRunDetail,
   type BenchmarkRunSummary,
   type EvalDataset,
@@ -114,6 +115,7 @@ export function EvalPage() {
   const [label, setLabel] = useState<string>("baseline");
   const [provider, setProvider] = useState<Provider>("ollama");
   const [architecture, setArchitecture] = useState<ToolArchitecture>("single_agent");
+  const [engine, setEngine] = useState<AgentEngine>("openai_agents");
   const [cacheEnabled, setCacheEnabled] = useState<boolean>(false);
   const [structuredOutput, setStructuredOutput] = useState<boolean>(true);
   const [maxFileLines, setMaxFileLines] = useState<number>(150);
@@ -303,6 +305,7 @@ export function EvalPage() {
             provider: ev.data.provider,
             model: ev.data.model,
             architecture: ev.data.architecture,
+            engine: ev.data.engine ?? engine,
             cache_enabled: ev.data.cache_enabled,
             max_file_lines: ev.data.max_file_lines,
             structured_output: Boolean((ev.data as { structured_output?: boolean }).structured_output ?? structuredOutput),
@@ -360,6 +363,7 @@ export function EvalPage() {
         label: label.trim() || "experiment",
         provider,
         architecture,
+        engine,
         cache_enabled: cacheEnabled,
         max_file_lines: maxFileLines,
         structured_output: structuredOutput,
@@ -559,6 +563,18 @@ export function EvalPage() {
                   <option value="plan_execute">plan_execute</option>
                   <option value="agents_as_tools">agents_as_tools</option>
                   <option value="handoffs">handoffs</option>
+                </select>
+              </label>
+
+              <label className="knob-item">
+                <span>Engine</span>
+                <select
+                  className="knob-select"
+                  value={engine}
+                  onChange={(e) => setEngine(e.target.value as AgentEngine)}
+                >
+                  <option value="openai_agents">openai_agents</option>
+                  <option value="pydantic_ai">pydantic_ai</option>
                 </select>
               </label>
 
@@ -891,7 +907,8 @@ export function EvalPage() {
                 <div>
                   <p className="lesson-position">
                     {activeRun.summary.provider} ({activeRun.summary.model}) ·{" "}
-                    {activeRun.summary.architecture} · cache=
+                    {activeRun.summary.architecture} ·{" "}
+                    {activeRun.summary.engine ?? "openai_agents"} · cache=
                     {String(activeRun.summary.cache_enabled)} · structured=
                     {String(activeRun.summary.structured_output ?? true)} · lines=
                     {activeRun.summary.max_file_lines}

@@ -34,6 +34,8 @@ export async function fetchHealth(signal?: AbortSignal): Promise<boolean> {
 
 export type Provider = "ollama" | "groq";
 
+export type AgentEngine = "openai_agents" | "pydantic_ai";
+
 export type ToolArchitecture =
   | "single_agent"
   | "plan_execute"
@@ -47,6 +49,7 @@ export interface ChatOptions {
   session_id?: string;
   provider?: Provider;
   architecture?: ToolArchitecture;
+  engine?: AgentEngine;
   approved_plan?: string;
   max_turns?: number;
   temperature?: number;
@@ -73,6 +76,7 @@ export async function executeChat(
   if (options?.session_id?.trim()) payload.session_id = options.session_id.trim();
   if (options?.provider) payload.provider = options.provider;
   if (options?.architecture) payload.architecture = options.architecture;
+  if (options?.engine) payload.engine = options.engine;
   if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
@@ -298,6 +302,7 @@ export async function executeChatStream(
   if (options?.session_id?.trim()) payload.session_id = options.session_id.trim();
   if (options?.provider) payload.provider = options.provider;
   if (options?.architecture) payload.architecture = options.architecture;
+  if (options?.engine) payload.engine = options.engine;
   if (options?.approved_plan?.trim()) payload.approved_plan = options.approved_plan.trim();
   if (options?.max_turns !== undefined) payload.max_turns = options.max_turns;
   if (options?.temperature !== undefined) payload.temperature = options.temperature;
@@ -423,6 +428,8 @@ export interface UsageMetrics {
 export interface CompareResultItem {
   target_id: string;
   architecture: ToolArchitecture;
+  engine?: AgentEngine;
+  structured_output?: boolean;
   provider: Provider;
   model: string;
   status: string;
@@ -508,6 +515,8 @@ export type CompareStreamEvent =
           id: string;
           provider: Provider;
           architecture: ToolArchitecture;
+          engine?: AgentEngine;
+          structured_output?: boolean;
           model: string;
         }>;
       };
@@ -518,6 +527,8 @@ export type CompareStreamEvent =
         target_id: string;
         provider: Provider;
         architecture: ToolArchitecture;
+        engine?: AgentEngine;
+        structured_output?: boolean;
         kind: "status" | "plan" | "tool_call" | "tool_output" | "text_delta" | "done" | "error";
         elapsed_ms: number;
         payload: Record<string, unknown>;
@@ -532,6 +543,8 @@ export async function executeCompareStream(
     commit?: string;
     providers: Provider[];
     architectures: ToolArchitecture[];
+    engines?: AgentEngine[];
+    structured_outputs?: boolean[];
     max_turns: number;
     temperature: number;
     max_file_lines: number;
@@ -824,6 +837,7 @@ export interface BenchmarkRunSummary {
   provider: Provider;
   model: string;
   architecture: ToolArchitecture;
+  engine?: AgentEngine;
   cache_enabled: boolean;
   max_file_lines: number;
   structured_output?: boolean;
@@ -866,6 +880,7 @@ export async function runBenchmark(params: {
   label: string;
   provider: Provider;
   architecture: ToolArchitecture;
+  engine?: AgentEngine;
   cache_enabled: boolean;
   max_file_lines: number;
   max_turns: number;
@@ -904,6 +919,7 @@ export type EvalStreamEvent =
         provider: Provider;
         model: string;
         architecture: ToolArchitecture;
+        engine?: AgentEngine;
         cache_enabled: boolean;
         max_file_lines: number;
         total: number;
@@ -934,6 +950,7 @@ export async function runBenchmarkStream(
     label: string;
     provider: Provider;
     architecture: ToolArchitecture;
+    engine?: AgentEngine;
     cache_enabled: boolean;
     max_file_lines: number;
     structured_output?: boolean;

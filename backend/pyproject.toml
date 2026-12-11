@@ -7,6 +7,7 @@ dependencies = [
     "httpx",
     "openai",
     "openai-agents",
+    "pydantic-ai-slim[openai]",
     "pydantic-settings",
     "uvicorn[standard]",
 ]

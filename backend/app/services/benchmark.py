@@ -52,6 +52,7 @@ class BenchmarkRunSummary(BaseModel):
     provider: str
     model: str
     architecture: str
+    engine: str = "openai_agents"
     cache_enabled: bool
     max_file_lines: int
     structured_output: bool = True
@@ -133,6 +134,7 @@ def init_benchmark_table(db_path: Path) -> None:
                 provider TEXT NOT NULL,
                 model TEXT NOT NULL,
                 architecture TEXT NOT NULL,
+                engine TEXT NOT NULL DEFAULT 'openai_agents',
                 cache_enabled INTEGER NOT NULL,
                 max_file_lines INTEGER NOT NULL,
                 structured_output INTEGER NOT NULL DEFAULT 1,
@@ -164,6 +166,10 @@ def init_benchmark_table(db_path: Path) -> None:
             conn.execute(
                 "ALTER TABLE benchmark_runs ADD COLUMN structured_output INTEGER NOT NULL DEFAULT 1"
             )
+        if "engine" not in cols:
+            conn.execute(
+                "ALTER TABLE benchmark_runs ADD COLUMN engine TEXT NOT NULL DEFAULT 'openai_agents'"
+            )
 
 
 def save_benchmark_run(
@@ -174,6 +180,7 @@ def save_benchmark_run(
     provider: str,
     model: str,
     architecture: str,
+    engine: str = "openai_agents",
     cache_enabled: bool,
     max_file_lines: int,
     structured_output: bool = True,
@@ -202,6 +209,7 @@ def save_benchmark_run(
         provider=provider,
         model=model,
         architecture=architecture,
+        engine=engine,
         cache_enabled=cache_enabled,
         max_file_lines=max_file_lines,
         structured_output=structured_output,
@@ -219,10 +227,10 @@ def save_benchmark_run(
             """
             INSERT INTO benchmark_runs (
                 id, label, dataset_name, repo, commit_sha, provider, model,
-                architecture, cache_enabled, max_file_lines, structured_output,
+                architecture, engine, cache_enabled, max_file_lines, structured_output,
                 question_count, avg_factual_score, avg_citation_score, avg_latency_ms,
                 total_cache_hits, results_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 summary.id,
@@ -233,6 +241,7 @@ def save_benchmark_run(
                 summary.provider,
                 summary.model,
                 summary.architecture,
+                summary.engine,
                 1 if summary.cache_enabled else 0,
                 summary.max_file_lines,
                 1 if summary.structured_output else 0,
@@ -259,6 +268,7 @@ def _row_to_summary(row: sqlite3.Row) -> BenchmarkRunSummary:
         provider=row["provider"],
         model=row["model"],
         architecture=row["architecture"],
+        engine=str(row["engine"]) if "engine" in row.keys() else "openai_agents",
         cache_enabled=bool(row["cache_enabled"]),
         max_file_lines=int(row["max_file_lines"]),
         structured_output=bool(row["structured_output"]) if "structured_output" in row.keys() else True,

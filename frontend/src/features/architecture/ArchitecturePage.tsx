@@ -188,6 +188,47 @@ const diagrams: DiagramSpec[] = [
       },
     ],
   },
+  {
+    id: "pydantic-vs-openai",
+    title: "OpenAI Agents SDK vs. Pydantic AI",
+    subtitle: "V2 Phase 03 · Side-by-side runtime & structured output comparison",
+    summary:
+      "Both engines share the same FastAPI contract, GitHub cache, and Eval benchmark, but handle dependency injection, structured InvestigationPlan output, and validation retries differently.",
+    nodes: [
+      {
+        id: "oa-runner",
+        label: "OpenAI Agents SDK",
+        location: "backend/app/agents/repo_agent.py",
+        role: "Uses Runner.run() with RepoContext closures and native response_format=json_schema for InvestigationPlan.",
+        failureMode:
+          "Ollama returns HTTP 400 when json_schema is combined with tools, triggering automatic fallback to plain text (output_type=None).",
+      },
+      {
+        id: "pa-deps",
+        label: "Pydantic AI (deps_type)",
+        location: "backend/app/agents/pydantic_repo_agent.py",
+        role: "Injects typed RepoDeps via RunContext[RepoDeps] into @agent.tool functions with static type safety.",
+        failureMode:
+          "Misaligned tool signatures or missing deps fields are caught before runtime and cleanly isolated for TestModel.",
+      },
+      {
+        id: "pa-output",
+        label: "ToolOutput + Auto-Retry",
+        location: "RepoLens-Pydantic-Planner (retries=2)",
+        role: "Uses ToolOutput(InvestigationPlan) -> PromptedOutput fallback so ValidationError feeds back to the LLM to self-correct.",
+        failureMode:
+          "Retries add latency on weak models if schema errors persist, before falling back to plain text after UsageLimits.",
+      },
+      {
+        id: "eval-parity",
+        label: "Shared /eval Parity",
+        location: "backend/app/services/benchmark.py",
+        role: "Persists engine ('openai_agents' | 'pydantic_ai') in SQLite so Before vs. After compares accuracy, citations, and latency.",
+        failureMode:
+          "Always run both engines on the same commit SHA and question limit for an apples-to-apples comparison.",
+      },
+    ],
+  },
 ];
 
 export function ArchitecturePage() {

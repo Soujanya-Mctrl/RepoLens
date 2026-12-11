@@ -28,6 +28,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.agents.pydantic_repo_agent import (
+    ask_pydantic_repo_agent,
+    build_pydantic_model,
+    build_pydantic_repo_agents,
+    stream_pydantic_agent_events,
+)
 from app.agents.repo_agent import (
     InvestigationPlan,
     RepoContext,
@@ -127,12 +133,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ollama_repo_agents = create_repo_agents_by_architecture(
             ollama_client, settings.llm_model
         )
+        ollama_pydantic_agents = build_pydantic_repo_agents(
+            build_pydantic_model(ollama_client, settings.llm_model)
+        )
         providers: dict[str, dict[str, object]] = {
             "ollama": {
                 "client": ollama_client,
                 "model": settings.llm_model,
                 "chat": ollama_chat,
                 "repo_agents": ollama_repo_agents,
+                "pydantic_repo_agents": ollama_pydantic_agents,
             }
         }
 
@@ -151,6 +161,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "chat": create_agent(groq_client, settings.groq_model),
                 "repo_agents": create_repo_agents_by_architecture(
                     groq_client, settings.groq_model
+                ),
+                "pydantic_repo_agents": build_pydantic_repo_agents(
+                    build_pydantic_model(groq_client, settings.groq_model)
                 ),
             }
 
@@ -231,6 +244,9 @@ class CreateSessionRequest(BaseModel):
     title: Annotated[str | None, StringConstraints(max_length=120)] = None
 
 
+AgentEngine = Literal["openai_agents", "pydantic_ai"]
+
+
 class ChatRequest(BaseModel):
     message: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
     repo: Annotated[str | None, StringConstraints(max_length=200)] = None
@@ -238,6 +254,7 @@ class ChatRequest(BaseModel):
     session_id: Annotated[str | None, StringConstraints(max_length=64)] = None
     provider: Provider = "ollama"
     architecture: ToolArchitecture = "single_agent"
+    engine: AgentEngine = "openai_agents"
     approved_plan: Annotated[str | None, StringConstraints(max_length=4000)] = None
     max_turns: Annotated[int, Field(ge=1, le=12)] = 6
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
@@ -250,9 +267,11 @@ class ChatResponse(BaseModel):
     answer: str
     commit_sha: str | None = None
     architecture: ToolArchitecture | None = None
+    engine: AgentEngine = "openai_agents"
     provider: Provider | None = None
     session_id: str | None = None
     plan: str | None = None
+    plan_structured: InvestigationPlan | None = None
     awaiting_approval: bool = False
     ttft_ms: int | None = None
     usage: UsageMetrics | None = None
@@ -271,6 +290,8 @@ class CompareRequest(BaseModel):
         "agents_as_tools",
         "handoffs",
     ]
+    engines: Annotated[list[AgentEngine], Field(min_length=1, max_length=2)] = ["openai_agents"]
+    structured_outputs: Annotated[list[bool], Field(min_length=1, max_length=2)] = [True]
     max_turns: Annotated[int, Field(ge=1, le=12)] = 6
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
     max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
@@ -279,6 +300,8 @@ class CompareRequest(BaseModel):
 
 class CompareResultItem(BaseModel):
     architecture: ToolArchitecture
+    engine: AgentEngine = "openai_agents"
+    structured_output: bool = True
     provider: Provider = "ollama"
     model: str = ""
     status: str
@@ -329,6 +352,7 @@ class BenchmarkRunRequest(BaseModel):
     use_llm_judge: bool = False
     judge_provider: Provider = "ollama"
     structured_output: bool = True
+    engine: AgentEngine = "openai_agents"
 
 
 class CompareResponse(BaseModel):
@@ -349,6 +373,23 @@ def _get_provider_agents(request: Request, provider: Provider) -> tuple[object, 
             detail="Groq provider is not configured. Set GROQ_API_KEY in backend/.env.",
         )
     return bundle["chat"], bundle["repo_agents"]  # type: ignore[return-value]
+
+
+def _get_pydantic_repo_agents(request: Request, provider: Provider) -> dict:
+    bundle = request.app.state.providers.get(provider)
+    if bundle is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Provider '{provider}' is not configured.",
+        )
+    existing = bundle.get("pydantic_repo_agents")
+    if isinstance(existing, dict):
+        return existing
+    built = build_pydantic_repo_agents(
+        build_pydantic_model(bundle["client"], str(bundle["model"]))  # type: ignore[arg-type]
+    )
+    bundle["pydantic_repo_agents"] = built
+    return built
 
 
 @app.get("/api/health")
@@ -514,37 +555,54 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         started = time.perf_counter()
         try:
             is_two_stage = payload.architecture in ("plan_execute", "hitl")
-            selected_agent = (
-                repo_agents["executor"]
-                if is_two_stage
-                else repo_agents[payload.architecture]
+            pause_after_plan = (
+                payload.architecture == "hitl"
+                and not (payload.approved_plan and payload.approved_plan.strip())
             )
-            if is_two_stage or history is not None:
-                result = await ask_repo_agent(
-                    selected_agent,
+            if payload.engine == "pydantic_ai":
+                pydantic_agents = _get_pydantic_repo_agents(request, payload.provider)
+                result = await ask_pydantic_repo_agent(
+                    pydantic_agents,
                     message,
                     context,
+                    architecture=payload.architecture,
                     max_turns=payload.max_turns,
                     temperature=payload.temperature,
                     instructions=payload.instructions,
-                    planner_agent=repo_agents["planner"] if is_two_stage else None,
-                    pause_after_plan=(
-                        payload.architecture == "hitl"
-                        and not (payload.approved_plan and payload.approved_plan.strip())
-                    ),
+                    pause_after_plan=pause_after_plan,
                     approved_plan=payload.approved_plan,
                     history=history,
                     structured_output=payload.structured_output,
                 )
             else:
-                result = await ask_repo_agent(
-                    selected_agent,
-                    message,
-                    context,
-                    max_turns=payload.max_turns,
-                    temperature=payload.temperature,
-                    instructions=payload.instructions,
+                selected_agent = (
+                    repo_agents["executor"]
+                    if is_two_stage
+                    else repo_agents[payload.architecture]
                 )
+                if is_two_stage or history is not None:
+                    result = await ask_repo_agent(
+                        selected_agent,
+                        message,
+                        context,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        instructions=payload.instructions,
+                        planner_agent=repo_agents["planner"] if is_two_stage else None,
+                        pause_after_plan=pause_after_plan,
+                        approved_plan=payload.approved_plan,
+                        history=history,
+                        structured_output=payload.structured_output,
+                    )
+                else:
+                    result = await ask_repo_agent(
+                        selected_agent,
+                        message,
+                        context,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        instructions=payload.instructions,
+                    )
         except (APIConnectionError, APIStatusError) as error:
             raise HTTPException(
                 status_code=503,
@@ -577,9 +635,11 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             answer=result.answer.strip(),
             commit_sha=result.commit_sha,
             architecture=payload.architecture,
+            engine=payload.engine,
             provider=payload.provider,
             session_id=session_id,
             plan=result.plan,
+            plan_structured=result.plan_structured,
             awaiting_approval=result.awaiting_approval,
             ttft_ms=result.ttft_ms,
             usage=result.usage,
@@ -672,20 +732,37 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
     async def event_generator() -> AsyncIterator[str]:
         started = time.perf_counter()
         try:
-            async for event_name, event_data in stream_agent_events(
-                active_agent,  # type: ignore[arg-type]
-                message,
-                context=context,
-                max_turns=payload.max_turns,
-                temperature=payload.temperature,
-                instructions=payload.instructions,
-                planner_agent=planner_agent,
-                architecture=payload.architecture,
-                pause_after_plan=pause_after_plan,
-                approved_plan=payload.approved_plan,
-                history=history,
-                structured_output=payload.structured_output,
-            ):
+            event_iter = (
+                stream_pydantic_agent_events(
+                    _get_pydantic_repo_agents(request, payload.provider),
+                    message,
+                    context=context,
+                    architecture=payload.architecture,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    instructions=payload.instructions,
+                    pause_after_plan=pause_after_plan,
+                    approved_plan=payload.approved_plan,
+                    history=history,
+                    structured_output=payload.structured_output,
+                )
+                if context is not None and payload.engine == "pydantic_ai"
+                else stream_agent_events(
+                    active_agent,  # type: ignore[arg-type]
+                    message,
+                    context=context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    instructions=payload.instructions,
+                    planner_agent=planner_agent,
+                    architecture=payload.architecture,
+                    pause_after_plan=pause_after_plan,
+                    approved_plan=payload.approved_plan,
+                    history=history,
+                    structured_output=payload.structured_output,
+                )
+            )
+            async for event_name, event_data in event_iter:
                 if (
                     event_name == "done"
                     and session_id
@@ -716,6 +793,9 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
             info = getattr(exc.guardrail_result.output, "output_info", None)
             reason = info.get("reason") if isinstance(info, dict) else "Blocked by guardrail."
             yield _format_sse("error", {"detail": str(reason)})
+        except Exception as exc:
+            log_trace("sse", "stream_unhandled_error", error=str(exc))
+            yield _format_sse("error", {"status": 500, "detail": f"Stream failed: {exc}"})
 
     return StreamingResponse(
         event_generator(),
@@ -778,7 +858,9 @@ async def repo_file(
         _raise_for_github_error(error)
 
 
-def _build_compare_targets(payload: CompareRequest) -> list[tuple[Provider, ToolArchitecture]]:
+def _build_compare_targets(
+    payload: CompareRequest,
+) -> list[tuple[Provider, ToolArchitecture, AgentEngine, bool]]:
     unique_providers: list[Provider] = []
     for p in payload.providers:
         if p not in unique_providers:
@@ -787,16 +869,41 @@ def _build_compare_targets(payload: CompareRequest) -> list[tuple[Provider, Tool
     for arch in payload.architectures:
         if arch not in unique_archs:
             unique_archs.append(arch)
+    unique_engines: list[AgentEngine] = []
+    for eng in payload.engines:
+        if eng not in unique_engines:
+            unique_engines.append(eng)
+    unique_structured: list[bool] = []
+    for so in payload.structured_outputs:
+        if so not in unique_structured:
+            unique_structured.append(so)
 
+    if len(unique_structured) > 1:
+        return [
+            (unique_providers[0], unique_archs[0], unique_engines[0], so)
+            for so in unique_structured
+        ]
+    if len(unique_engines) > 1:
+        return [
+            (unique_providers[0], unique_archs[0], eng, unique_structured[0])
+            for eng in unique_engines
+        ]
     if len(unique_providers) > 1:
-        chosen_arch = unique_archs[0]
-        return [(p, chosen_arch) for p in unique_providers]
-    return [(unique_providers[0], arch) for arch in unique_archs]
+        return [
+            (p, unique_archs[0], unique_engines[0], unique_structured[0])
+            for p in unique_providers
+        ]
+    return [
+        (unique_providers[0], arch, unique_engines[0], unique_structured[0])
+        for arch in unique_archs
+    ]
 
 
 async def _run_compare_single(
     provider: Provider,
     arch: ToolArchitecture,
+    eng: AgentEngine,
+    structured_output: bool,
     request: Request,
     message: str,
     owner: str,
@@ -814,6 +921,8 @@ async def _run_compare_single(
     if bundle is None:
         return CompareResultItem(
             architecture=arch,
+            engine=eng,
+            structured_output=structured_output,
             provider=provider,
             model="",
             status="error",
@@ -845,18 +954,32 @@ async def _run_compare_single(
     planner = repo_agents["planner"] if is_two_stage else None
 
     try:
-        result = await ask_repo_agent(
-            selected_agent,
-            message,
-            context,
-            max_turns=payload.max_turns,
-            temperature=payload.temperature,
-            planner_agent=planner,
-        )
+        if eng == "pydantic_ai":
+            result = await ask_pydantic_repo_agent(
+                _get_pydantic_repo_agents(request, provider),
+                message,
+                context,
+                architecture=arch,
+                max_turns=payload.max_turns,
+                temperature=payload.temperature,
+                structured_output=structured_output,
+            )
+        else:
+            result = await ask_repo_agent(
+                selected_agent,
+                message,
+                context,
+                max_turns=payload.max_turns,
+                temperature=payload.temperature,
+                planner_agent=planner,
+                structured_output=structured_output,
+            )
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         answer = result.answer.strip()
         return CompareResultItem(
             architecture=arch,
+            engine=eng,
+            structured_output=structured_output,
             provider=provider,
             model=model_name,
             status="ok",
@@ -876,6 +999,8 @@ async def _run_compare_single(
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         return CompareResultItem(
             architecture=arch,
+            engine=eng,
+            structured_output=structured_output,
             provider=provider,
             model=model_name,
             status="error",
@@ -916,18 +1041,18 @@ async def chat_compare(payload: CompareRequest, request: Request) -> CompareResp
             await asyncio.gather(
                 *[
                     _run_compare_single(
-                        prov, arch, request, message, owner, name, pinned_sha, payload
+                        prov, arch, eng, so, request, message, owner, name, pinned_sha, payload
                     )
-                    for prov, arch in targets
+                    for prov, arch, eng, so in targets
                 ]
             )
         )
     else:
         results = []
-        for prov, arch in targets:
+        for prov, arch, eng, so in targets:
             results.append(
                 await _run_compare_single(
-                    prov, arch, request, message, owner, name, pinned_sha, payload
+                    prov, arch, eng, so, request, message, owner, name, pinned_sha, payload
                 )
             )
 
@@ -973,23 +1098,43 @@ async def chat_compare_stream(
                 "parallel": payload.parallel,
                 "targets": [
                     {
-                        "id": f"{prov}:{arch}",
+                        "id": (
+                            f"{prov}:{arch}:{eng}:{'structured' if so else 'plain'}"
+                            if len({t[3] for t in targets}) > 1
+                            else (
+                                f"{prov}:{arch}:{eng}"
+                                if eng != "openai_agents" or len({t[2] for t in targets}) > 1
+                                else f"{prov}:{arch}"
+                            )
+                        ),
                         "provider": prov,
                         "architecture": arch,
+                        "engine": eng,
+                        "structured_output": so,
                         "model": str(
                             (request.app.state.providers.get(prov) or {}).get("model", "")
                         ),
                     }
-                    for prov, arch in targets
+                    for prov, arch, eng, so in targets
                 ],
             },
         )
 
         queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
 
-        async def run_one(prov: Provider, arch: ToolArchitecture) -> None:
+        async def run_one(
+            prov: Provider, arch: ToolArchitecture, eng: AgentEngine, so: bool
+        ) -> None:
             started = time.perf_counter()
-            target_id = f"{prov}:{arch}"
+            target_id = (
+                f"{prov}:{arch}:{eng}:{'structured' if so else 'plain'}"
+                if len({t[3] for t in targets}) > 1
+                else (
+                    f"{prov}:{arch}:{eng}"
+                    if eng != "openai_agents" or len({t[2] for t in targets}) > 1
+                    else f"{prov}:{arch}"
+                )
+            )
             bundle = request.app.state.providers.get(prov)
             if bundle is None and prov == "ollama":
                 bundle = {
@@ -1004,6 +1149,8 @@ async def chat_compare_stream(
                             "target_id": target_id,
                             "provider": prov,
                             "architecture": arch,
+                            "engine": eng,
+                            "structured_output": so,
                             "kind": "error",
                             "elapsed_ms": 0,
                             "payload": {
@@ -1033,15 +1180,29 @@ async def chat_compare_stream(
             planner = repo_agents["planner"] if is_two_stage else None
 
             try:
-                async for ev_name, ev_data in stream_agent_events(
-                    selected_agent,
-                    message,
-                    context=context,
-                    max_turns=payload.max_turns,
-                    temperature=payload.temperature,
-                    planner_agent=planner,
-                    architecture=arch,
-                ):
+                ev_iter = (
+                    stream_pydantic_agent_events(
+                        _get_pydantic_repo_agents(request, prov),
+                        message,
+                        context=context,
+                        architecture=arch,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        structured_output=so,
+                    )
+                    if eng == "pydantic_ai"
+                    else stream_agent_events(
+                        selected_agent,
+                        message,
+                        context=context,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        planner_agent=planner,
+                        architecture=arch,
+                        structured_output=so,
+                    )
+                )
+                async for ev_name, ev_data in ev_iter:
                     elapsed_ms = round((time.perf_counter() - started) * 1000)
                     await queue.put(
                         (
@@ -1050,6 +1211,8 @@ async def chat_compare_stream(
                                 "target_id": target_id,
                                 "provider": prov,
                                 "architecture": arch,
+                                "engine": eng,
+                                "structured_output": so,
                                 "kind": ev_name,
                                 "elapsed_ms": elapsed_ms,
                                 "payload": ev_data,
@@ -1071,6 +1234,8 @@ async def chat_compare_stream(
                             "target_id": target_id,
                             "provider": prov,
                             "architecture": arch,
+                            "engine": eng,
+                            "structured_output": so,
                             "kind": "error",
                             "elapsed_ms": elapsed_ms,
                             "payload": {"status": 503, "detail": str(error)},
@@ -1080,10 +1245,12 @@ async def chat_compare_stream(
 
         async def orchestrate() -> None:
             if payload.parallel:
-                await asyncio.gather(*(run_one(prov, arch) for prov, arch in targets))
+                await asyncio.gather(
+                    *(run_one(prov, arch, eng, so) for prov, arch, eng, so in targets)
+                )
             else:
-                for prov, arch in targets:
-                    await run_one(prov, arch)
+                for prov, arch, eng, so in targets:
+                    await run_one(prov, arch, eng, so)
             await queue.put(None)
 
         task = asyncio.create_task(orchestrate())
@@ -1480,15 +1647,26 @@ async def api_eval_run(
         )
         started = time.perf_counter()
         try:
-            agent_res = await ask_repo_agent(
-                selected_agent,
-                q.question,
-                context,
-                max_turns=payload.max_turns,
-                temperature=payload.temperature,
-                planner_agent=planner,
-                structured_output=payload.structured_output,
-            )
+            if payload.engine == "pydantic_ai":
+                agent_res = await ask_pydantic_repo_agent(
+                    _get_pydantic_repo_agents(request, payload.provider),
+                    q.question,
+                    context,
+                    architecture=payload.architecture,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    structured_output=payload.structured_output,
+                )
+            else:
+                agent_res = await ask_repo_agent(
+                    selected_agent,
+                    q.question,
+                    context,
+                    max_turns=payload.max_turns,
+                    temperature=payload.temperature,
+                    planner_agent=planner,
+                    structured_output=payload.structured_output,
+                )
             elapsed_ms = round((time.perf_counter() - started) * 1000)
             answer = agent_res.answer.strip()
             factual, citation = score_question_deterministic(
@@ -1574,6 +1752,7 @@ async def api_eval_run(
         provider=payload.provider,
         model=model_name,
         architecture=payload.architecture,
+        engine=payload.engine,
         cache_enabled=payload.cache_enabled,
         max_file_lines=payload.max_file_lines,
         structured_output=payload.structured_output,
@@ -1626,6 +1805,7 @@ async def api_eval_run_stream(
                 "provider": payload.provider,
                 "model": model_name,
                 "architecture": payload.architecture,
+                "engine": payload.engine,
                 "cache_enabled": payload.cache_enabled,
                 "max_file_lines": payload.max_file_lines,
                 "structured_output": payload.structured_output,
@@ -1656,15 +1836,26 @@ async def api_eval_run_stream(
             )
             started = time.perf_counter()
             try:
-                agent_res = await ask_repo_agent(
-                    selected_agent,
-                    q.question,
-                    context,
-                    max_turns=payload.max_turns,
-                    temperature=payload.temperature,
-                    planner_agent=planner,
-                    structured_output=payload.structured_output,
-                )
+                if payload.engine == "pydantic_ai":
+                    agent_res = await ask_pydantic_repo_agent(
+                        _get_pydantic_repo_agents(request, payload.provider),
+                        q.question,
+                        context,
+                        architecture=payload.architecture,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        structured_output=payload.structured_output,
+                    )
+                else:
+                    agent_res = await ask_repo_agent(
+                        selected_agent,
+                        q.question,
+                        context,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        planner_agent=planner,
+                        structured_output=payload.structured_output,
+                    )
                 elapsed_ms = round((time.perf_counter() - started) * 1000)
                 answer = agent_res.answer.strip()
                 factual, citation = score_question_deterministic(
@@ -1756,6 +1947,7 @@ async def api_eval_run_stream(
             provider=payload.provider,
             model=model_name,
             architecture=payload.architecture,
+            engine=payload.engine,
             cache_enabled=payload.cache_enabled,
             max_file_lines=payload.max_file_lines,
             structured_output=payload.structured_output,
