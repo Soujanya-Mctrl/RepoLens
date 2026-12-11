@@ -127,8 +127,9 @@ A running engineering log of the concepts, failure modes, and architecture decis
    - Added `engine` (`openai_agents` vs `pydantic_ai`) selector in Workbench (`/`), `/eval`, SQLite `benchmark_runs`, and a side-by-side comparison diagram in `/architecture`.
    - Files: [`backend/app/agents/pydantic_repo_agent.py`](../backend/app/agents/pydantic_repo_agent.py), [`backend/tests/test_pydantic_ai_agent.py`](../backend/tests/test_pydantic_ai_agent.py), [`frontend/src/features/architecture/ArchitecturePage.tsx`](../frontend/src/features/architecture/ArchitecturePage.tsx)
 
-## What's Left / Optional v2 Next Steps
+## What's Left / Optional Next Steps
 
+- **V3 · CrewAI Multi-Agent & Hybrid Explorer**: See [v3-crewai-and-hybrid-explorer-plan.md](v3-crewai-and-hybrid-explorer-plan.md) — build and benchmark pure CrewAI (`Navigator → CodeAnalyst → CitationReviewer`) against OpenAI Agents SDK & Pydantic AI first, then expand `/explorer` with hybrid workflows.
 - **Re-run the 20-question Full Set** after the GitHub retry, agent prompt, and unanswerable scoring fixes to verify the `85% → ~95–100%` jump in **Before vs. After**.
 - **Hosted deployment**: Deploy frontend to Vercel and backend to Render (with `Groq`), swapping local SQLite for Postgres/Neon and using GitHub Contents API (or **Download MD/JSON**) for archived reports.
-- **v2–v10 experiments**: Add a second pinned repo eval dataset, Arize Phoenix / OpenTelemetry span export, RAG vs. tool-based retrieval comparison, or exposing repo tools via MCP.
+- **v4–v10 experiments**: LangGraph stateful execution, Arize Phoenix / OpenTelemetry span export, RAG vs. tool-based retrieval comparison, or exposing repo tools via MCP.
