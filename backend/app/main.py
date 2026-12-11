@@ -292,6 +292,7 @@ class CompareRequest(BaseModel):
     ]
     engines: Annotated[list[AgentEngine], Field(min_length=1, max_length=2)] = ["openai_agents"]
     structured_outputs: Annotated[list[bool], Field(min_length=1, max_length=2)] = [True]
+    output_retries: Annotated[list[bool], Field(min_length=1, max_length=2)] = [True]
     max_turns: Annotated[int, Field(ge=1, le=12)] = 6
     temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.2
     max_file_lines: Annotated[int, Field(ge=20, le=400)] = 200
@@ -302,6 +303,7 @@ class CompareResultItem(BaseModel):
     architecture: ToolArchitecture
     engine: AgentEngine = "openai_agents"
     structured_output: bool = True
+    output_retry: bool = True
     provider: Provider = "ollama"
     model: str = ""
     status: str
@@ -860,7 +862,7 @@ async def repo_file(
 
 def _build_compare_targets(
     payload: CompareRequest,
-) -> list[tuple[Provider, ToolArchitecture, AgentEngine, bool]]:
+) -> list[tuple[Provider, ToolArchitecture, AgentEngine, bool, bool]]:
     unique_providers: list[Provider] = []
     for p in payload.providers:
         if p not in unique_providers:
@@ -877,24 +879,33 @@ def _build_compare_targets(
     for so in payload.structured_outputs:
         if so not in unique_structured:
             unique_structured.append(so)
+    unique_retries: list[bool] = []
+    for rt in payload.output_retries:
+        if rt not in unique_retries:
+            unique_retries.append(rt)
 
+    if len(unique_retries) > 1:
+        return [
+            (unique_providers[0], unique_archs[0], unique_engines[0], unique_structured[0], rt)
+            for rt in unique_retries
+        ]
     if len(unique_structured) > 1:
         return [
-            (unique_providers[0], unique_archs[0], unique_engines[0], so)
+            (unique_providers[0], unique_archs[0], unique_engines[0], so, unique_retries[0])
             for so in unique_structured
         ]
     if len(unique_engines) > 1:
         return [
-            (unique_providers[0], unique_archs[0], eng, unique_structured[0])
+            (unique_providers[0], unique_archs[0], eng, unique_structured[0], unique_retries[0])
             for eng in unique_engines
         ]
     if len(unique_providers) > 1:
         return [
-            (p, unique_archs[0], unique_engines[0], unique_structured[0])
+            (p, unique_archs[0], unique_engines[0], unique_structured[0], unique_retries[0])
             for p in unique_providers
         ]
     return [
-        (unique_providers[0], arch, unique_engines[0], unique_structured[0])
+        (unique_providers[0], arch, unique_engines[0], unique_structured[0], unique_retries[0])
         for arch in unique_archs
     ]
 
@@ -904,6 +915,7 @@ async def _run_compare_single(
     arch: ToolArchitecture,
     eng: AgentEngine,
     structured_output: bool,
+    output_retry: bool,
     request: Request,
     message: str,
     owner: str,
@@ -923,6 +935,7 @@ async def _run_compare_single(
             architecture=arch,
             engine=eng,
             structured_output=structured_output,
+            output_retry=output_retry,
             provider=provider,
             model="",
             status="error",
@@ -963,6 +976,7 @@ async def _run_compare_single(
                 max_turns=payload.max_turns,
                 temperature=payload.temperature,
                 structured_output=structured_output,
+                allow_output_retry=output_retry,
             )
         else:
             result = await ask_repo_agent(
@@ -980,6 +994,7 @@ async def _run_compare_single(
             architecture=arch,
             engine=eng,
             structured_output=structured_output,
+            output_retry=output_retry,
             provider=provider,
             model=model_name,
             status="ok",
@@ -1001,6 +1016,7 @@ async def _run_compare_single(
             architecture=arch,
             engine=eng,
             structured_output=structured_output,
+            output_retry=output_retry,
             provider=provider,
             model=model_name,
             status="error",
@@ -1041,18 +1057,18 @@ async def chat_compare(payload: CompareRequest, request: Request) -> CompareResp
             await asyncio.gather(
                 *[
                     _run_compare_single(
-                        prov, arch, eng, so, request, message, owner, name, pinned_sha, payload
+                        prov, arch, eng, so, rt, request, message, owner, name, pinned_sha, payload
                     )
-                    for prov, arch, eng, so in targets
+                    for prov, arch, eng, so, rt in targets
                 ]
             )
         )
     else:
         results = []
-        for prov, arch, eng, so in targets:
+        for prov, arch, eng, so, rt in targets:
             results.append(
                 await _run_compare_single(
-                    prov, arch, eng, so, request, message, owner, name, pinned_sha, payload
+                    prov, arch, eng, so, rt, request, message, owner, name, pinned_sha, payload
                 )
             )
 
@@ -1088,8 +1104,19 @@ async def chat_compare_stream(
 
     targets = _build_compare_targets(payload)
 
+    retry_compare_mode = len({t[4] for t in targets}) > 1
+
     async def event_generator() -> AsyncIterator[str]:
         wall_start = time.perf_counter()
+        def _target_id(prov: Provider, arch: ToolArchitecture, eng: AgentEngine, so: bool, rt: bool) -> str:
+            if retry_compare_mode:
+                return f"{prov}:{arch}:{eng}:{'retry' if rt else 'no-retry'}"
+            if len({t[3] for t in targets}) > 1:
+                return f"{prov}:{arch}:{eng}:{'structured' if so else 'plain'}"
+            if eng != "openai_agents" or len({t[2] for t in targets}) > 1:
+                return f"{prov}:{arch}:{eng}"
+            return f"{prov}:{arch}"
+
         yield _format_sse(
             "start",
             {
@@ -1098,24 +1125,17 @@ async def chat_compare_stream(
                 "parallel": payload.parallel,
                 "targets": [
                     {
-                        "id": (
-                            f"{prov}:{arch}:{eng}:{'structured' if so else 'plain'}"
-                            if len({t[3] for t in targets}) > 1
-                            else (
-                                f"{prov}:{arch}:{eng}"
-                                if eng != "openai_agents" or len({t[2] for t in targets}) > 1
-                                else f"{prov}:{arch}"
-                            )
-                        ),
+                        "id": _target_id(prov, arch, eng, so, rt),
                         "provider": prov,
                         "architecture": arch,
                         "engine": eng,
                         "structured_output": so,
+                        "output_retry": rt,
                         "model": str(
                             (request.app.state.providers.get(prov) or {}).get("model", "")
                         ),
                     }
-                    for prov, arch, eng, so in targets
+                    for prov, arch, eng, so, rt in targets
                 ],
             },
         )
@@ -1123,18 +1143,10 @@ async def chat_compare_stream(
         queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
 
         async def run_one(
-            prov: Provider, arch: ToolArchitecture, eng: AgentEngine, so: bool
+            prov: Provider, arch: ToolArchitecture, eng: AgentEngine, so: bool, rt: bool
         ) -> None:
             started = time.perf_counter()
-            target_id = (
-                f"{prov}:{arch}:{eng}:{'structured' if so else 'plain'}"
-                if len({t[3] for t in targets}) > 1
-                else (
-                    f"{prov}:{arch}:{eng}"
-                    if eng != "openai_agents" or len({t[2] for t in targets}) > 1
-                    else f"{prov}:{arch}"
-                )
-            )
+            target_id = _target_id(prov, arch, eng, so, rt)
             bundle = request.app.state.providers.get(prov)
             if bundle is None and prov == "ollama":
                 bundle = {
@@ -1151,6 +1163,7 @@ async def chat_compare_stream(
                             "architecture": arch,
                             "engine": eng,
                             "structured_output": so,
+                            "output_retry": rt,
                             "kind": "error",
                             "elapsed_ms": 0,
                             "payload": {
@@ -1180,6 +1193,114 @@ async def chat_compare_stream(
             planner = repo_agents["planner"] if is_two_stage else None
 
             try:
+                if eng == "pydantic_ai" and retry_compare_mode:
+                    await queue.put(
+                        (
+                            "arch_event",
+                            {
+                                "target_id": target_id,
+                                "provider": prov,
+                                "architecture": arch,
+                                "engine": eng,
+                                "structured_output": so,
+                                "output_retry": rt,
+                                "kind": "status",
+                                "elapsed_ms": 0,
+                                "payload": {"stage": "running", "agent": "RepoLens-Pydantic"},
+                            },
+                        )
+                    )
+                    res = await ask_pydantic_repo_agent(
+                        _get_pydantic_repo_agents(request, prov),
+                        message,
+                        context,
+                        architecture=arch,
+                        max_turns=payload.max_turns,
+                        temperature=payload.temperature,
+                        structured_output=so,
+                        allow_output_retry=rt,
+                    )
+                    elapsed_ms = round((time.perf_counter() - started) * 1000)
+                    if res.plan:
+                        await queue.put(
+                            (
+                                "arch_event",
+                                {
+                                    "target_id": target_id,
+                                    "provider": prov,
+                                    "architecture": arch,
+                                    "engine": eng,
+                                    "structured_output": so,
+                                    "output_retry": rt,
+                                    "kind": "plan",
+                                    "elapsed_ms": elapsed_ms,
+                                    "payload": {"plan": res.plan},
+                                },
+                            )
+                        )
+                    for idx, tc in enumerate(res.tool_calls, start=1):
+                        await queue.put(
+                            (
+                                "arch_event",
+                                {
+                                    "target_id": target_id,
+                                    "provider": prov,
+                                    "architecture": arch,
+                                    "engine": eng,
+                                    "structured_output": so,
+                                    "output_retry": rt,
+                                    "kind": "tool_call",
+                                    "elapsed_ms": elapsed_ms,
+                                    "payload": {"index": idx, "name": tc.name, "arguments": tc.arguments},
+                                },
+                            )
+                        )
+                        await queue.put(
+                            (
+                                "arch_event",
+                                {
+                                    "target_id": target_id,
+                                    "provider": prov,
+                                    "architecture": arch,
+                                    "engine": eng,
+                                    "structured_output": so,
+                                    "output_retry": rt,
+                                    "kind": "tool_output",
+                                    "elapsed_ms": elapsed_ms,
+                                    "payload": {
+                                        "index": idx,
+                                        "name": tc.name,
+                                        "output_preview": tc.output_preview,
+                                        "output": tc.output,
+                                    },
+                                },
+                            )
+                        )
+                    await queue.put(
+                        (
+                            "arch_event",
+                            {
+                                "target_id": target_id,
+                                "provider": prov,
+                                "architecture": arch,
+                                "engine": eng,
+                                "structured_output": so,
+                                "output_retry": rt,
+                                "kind": "done",
+                                "elapsed_ms": elapsed_ms,
+                                "payload": {
+                                    "answer": res.answer,
+                                    "plan": res.plan,
+                                    "tool_calls": [c.model_dump() for c in res.tool_calls],
+                                    "citations": res.citations,
+                                    "ttft_ms": elapsed_ms,
+                                    "usage": res.usage.model_dump() if res.usage else None,
+                                },
+                            },
+                        )
+                    )
+                    return
+
                 ev_iter = (
                     stream_pydantic_agent_events(
                         _get_pydantic_repo_agents(request, prov),
@@ -1213,6 +1334,7 @@ async def chat_compare_stream(
                                 "architecture": arch,
                                 "engine": eng,
                                 "structured_output": so,
+                                "output_retry": rt,
                                 "kind": ev_name,
                                 "elapsed_ms": elapsed_ms,
                                 "payload": ev_data,
@@ -1236,6 +1358,7 @@ async def chat_compare_stream(
                             "architecture": arch,
                             "engine": eng,
                             "structured_output": so,
+                            "output_retry": rt,
                             "kind": "error",
                             "elapsed_ms": elapsed_ms,
                             "payload": {"status": 503, "detail": str(error)},
@@ -1246,11 +1369,11 @@ async def chat_compare_stream(
         async def orchestrate() -> None:
             if payload.parallel:
                 await asyncio.gather(
-                    *(run_one(prov, arch, eng, so) for prov, arch, eng, so in targets)
+                    *(run_one(prov, arch, eng, so, rt) for prov, arch, eng, so, rt in targets)
                 )
             else:
-                for prov, arch, eng, so in targets:
-                    await run_one(prov, arch, eng, so)
+                for prov, arch, eng, so, rt in targets:
+                    await run_one(prov, arch, eng, so, rt)
             await queue.put(None)
 
         task = asyncio.create_task(orchestrate())

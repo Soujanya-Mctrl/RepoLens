@@ -59,11 +59,14 @@ const EVAL_PRESETS = [
   },
 ];
 
-type CompareAxis = "architectures" | "providers" | "engines" | "structured";
+type CompareAxis = "architectures" | "providers" | "engines" | "structured" | "model_retry";
 type RunTag = "warm" | "cold-start";
 type HumanVerdict = "pass" | "partial" | "fail";
 
 function formatTargetLabel(item: CompareResultItem, axis: CompareAxis): string {
+  if (axis === "model_retry") {
+    return item.output_retry === false ? "ModelRetry = false" : "ModelRetry = true";
+  }
   if (axis === "structured") {
     return item.structured_output === false ? "output_type = false" : "output_type = true";
   }
@@ -161,11 +164,15 @@ export function ComparePage() {
         ? selectedArchs
         : [compareAxis === "structured" ? structuredArch : singleArch];
     const activeEngines: AgentEngine[] =
-      compareAxis === "engines"
-        ? ["openai_agents", "pydantic_ai"]
-        : [compareAxis === "structured" ? singleEngine : "openai_agents"];
+      compareAxis === "model_retry"
+        ? ["pydantic_ai"]
+        : compareAxis === "engines"
+          ? ["openai_agents", "pydantic_ai"]
+          : [compareAxis === "structured" ? singleEngine : "openai_agents"];
     const activeStructured: boolean[] =
       compareAxis === "structured" ? [true, false] : [true];
+    const activeRetries: boolean[] =
+      compareAxis === "model_retry" ? [true, false] : [true];
 
     const makeStub = (
       targetId: string,
@@ -173,11 +180,13 @@ export function ComparePage() {
       arch: ToolArchitecture,
       eng: AgentEngine,
       so: boolean,
+      rt: boolean = true,
     ): CompareResultItem => ({
       target_id: targetId,
       architecture: arch,
       engine: eng,
       structured_output: so,
+      output_retry: rt,
       provider: prov,
       model: "",
       status: "running",
@@ -196,7 +205,18 @@ export function ComparePage() {
     });
 
     const initialTargets: CompareResultItem[] =
-      compareAxis === "structured"
+      compareAxis === "model_retry"
+        ? activeRetries.map((rt) =>
+            makeStub(
+              `${singleProvider}:${singleArch}:pydantic_ai:${rt ? "retry" : "no-retry"}`,
+              singleProvider,
+              singleArch,
+              "pydantic_ai",
+              true,
+              rt,
+            ),
+          )
+        : compareAxis === "structured"
         ? activeStructured.map((so) =>
             makeStub(
               `${singleProvider}:${structuredArch}:${singleEngine}:${so ? "structured" : "plain"}`,
@@ -365,6 +385,7 @@ export function ComparePage() {
         architectures: activeArchs,
         engines: activeEngines,
         structured_outputs: activeStructured,
+        output_retries: activeRetries,
         max_turns: maxTurns,
         temperature,
         max_file_lines: maxFileLines,
@@ -488,38 +509,18 @@ export function ComparePage() {
         <aside className="phases" aria-label="Evaluation configuration">
           <h2>Compare axis</h2>
           <div className="axis-switch">
-            <button
-              type="button"
-              className="verdict-btn"
-              data-active={compareAxis === "architectures"}
-              onClick={() => setCompareAxis("architectures")}
+            <select
+              aria-label="Compare axis"
+              className="knob-select"
+              value={compareAxis}
+              onChange={(e) => setCompareAxis(e.target.value as CompareAxis)}
             >
-              Architectures
-            </button>
-            <button
-              type="button"
-              className="verdict-btn"
-              data-active={compareAxis === "providers"}
-              onClick={() => setCompareAxis("providers")}
-            >
-              Ollama vs Groq
-            </button>
-            <button
-              type="button"
-              className="verdict-btn"
-              data-active={compareAxis === "engines"}
-              onClick={() => setCompareAxis("engines")}
-            >
-              OpenAI vs Pydantic AI
-            </button>
-            <button
-              type="button"
-              className="verdict-btn"
-              data-active={compareAxis === "structured"}
-              onClick={() => setCompareAxis("structured")}
-            >
-              output_type (true vs false)
-            </button>
+              <option value="architectures">Architectures (1-4 modes)</option>
+              <option value="providers">Ollama vs Groq</option>
+              <option value="engines">OpenAI vs Pydantic AI</option>
+              <option value="structured">output_type (true vs false)</option>
+              <option value="model_retry">ModelRetry (true vs false)</option>
+            </select>
           </div>
 
           <h2>Eval presets</h2>
@@ -544,7 +545,44 @@ export function ComparePage() {
             ))}
           </ol>
 
-          {compareAxis === "structured" ? (
+          {compareAxis === "model_retry" ? (
+            <>
+              <div className="contract-box">
+                <h3>Provider</h3>
+                <select
+                  className="knob-select"
+                  value={singleProvider}
+                  onChange={(e) => setSingleProvider(e.target.value as Provider)}
+                >
+                  {ALL_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Architecture</h3>
+                <select
+                  className="knob-select"
+                  value={singleArch}
+                  onChange={(e) => setSingleArch(e.target.value as ToolArchitecture)}
+                >
+                  {ALL_ARCHITECTURES.map((arch) => (
+                    <option key={arch.id} value={arch.id}>
+                      {arch.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="contract-box">
+                <h3>Pydantic AI validator</h3>
+                <p className="field-hint">
+                  Compares @agent.output_validator with ModelRetry = true vs false
+                </p>
+              </div>
+            </>
+          ) : compareAxis === "structured" ? (
             <>
               <div className="contract-box">
                 <h3>Provider</h3>
@@ -716,7 +754,9 @@ export function ComparePage() {
             <div className="lesson-heading">
               <p className="lesson-position">
                 POST /api/chat/compare/stream ·{" "}
-                {compareAxis === "structured"
+                {compareAxis === "model_retry"
+                  ? `ModelRetry = true vs false (${singleProvider} · pydantic_ai · ${singleArch})`
+                  : compareAxis === "structured"
                   ? `output_type = true vs false (${singleProvider} · ${singleEngine} · ${singleArch === "hitl" ? "hitl" : "plan_execute"})`
                   : compareAxis === "engines"
                     ? `OpenAI Agents SDK vs Pydantic AI (${singleProvider} · ${singleArch})`

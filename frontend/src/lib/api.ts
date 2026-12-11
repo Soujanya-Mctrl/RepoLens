@@ -430,6 +430,7 @@ export interface CompareResultItem {
   architecture: ToolArchitecture;
   engine?: AgentEngine;
   structured_output?: boolean;
+  output_retry?: boolean;
   provider: Provider;
   model: string;
   status: string;
@@ -517,6 +518,7 @@ export type CompareStreamEvent =
           architecture: ToolArchitecture;
           engine?: AgentEngine;
           structured_output?: boolean;
+          output_retry?: boolean;
           model: string;
         }>;
       };
@@ -529,6 +531,7 @@ export type CompareStreamEvent =
         architecture: ToolArchitecture;
         engine?: AgentEngine;
         structured_output?: boolean;
+        output_retry?: boolean;
         kind: "status" | "plan" | "tool_call" | "tool_output" | "text_delta" | "done" | "error";
         elapsed_ms: number;
         payload: Record<string, unknown>;
@@ -545,6 +548,7 @@ export async function executeCompareStream(
     architectures: ToolArchitecture[];
     engines?: AgentEngine[];
     structured_outputs?: boolean[];
+    output_retries?: boolean[];
     max_turns: number;
     temperature: number;
     max_file_lines: number;

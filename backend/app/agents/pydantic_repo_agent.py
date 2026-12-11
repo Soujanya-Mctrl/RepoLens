@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -200,12 +201,90 @@ def _attach_dynamic_repo_instructions(agent: Agent[RepoDeps, Any]) -> None:
         )
 
 
+_URL_RE = re.compile(r"https?://\S+")
+_FILE_EXTS = (
+    "py|toml|yaml|yml|json|md|txt|cfg|ini|ts|tsx|js|jsx|rs|go|java|rb|sh|ps1|sql|html|css|lock|env|xml"
+)
+_FILE_MENTION_RE = re.compile(
+    rf"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:{_FILE_EXTS}))(?![\w.-])"
+)
+_ABSENCE_LINE_RE = re.compile(
+    r"\b(?:no|not found|not present|doesn't exist|does not exist|does not contain|do not contain|missing|absent|without)\b",
+    re.IGNORECASE,
+)
+
+
+def _collect_opened_paths(deps: RepoDeps) -> set[str]:
+    """Collect normalized repository-relative paths already read, searched, or cited."""
+    opened: set[str] = set()
+    for tc in deps.tool_calls:
+        if tc.name in {"read_repo_file", "search_repo_file"}:
+            try:
+                args = json.loads(tc.arguments)
+            except (TypeError, ValueError):
+                args = {}
+            raw = str(args.get("path", "")).strip().lstrip("./")
+            if raw:
+                opened.add(raw)
+    marker = f"/blob/{deps.repo.commit_sha}/"
+    for url in deps.repo.citations:
+        if marker in url:
+            rel = url.split(marker, 1)[1].split("#", 1)[0].strip().lstrip("./")
+            if rel:
+                opened.add(rel)
+    return opened
+
+
+def _is_path_opened(mentioned: str, opened_paths: set[str]) -> bool:
+    norm = mentioned.strip().lstrip("./")
+    return any(p == norm or p.endswith("/" + norm) for p in opened_paths)
+
+
+def _find_unopened_file_mentions(output: str, opened_paths: set[str]) -> list[str]:
+    """Return file paths mentioned in output that were never opened via tools."""
+    unopened: list[str] = []
+    for line in output.splitlines():
+        if _ABSENCE_LINE_RE.search(line):
+            continue
+        cleaned = _URL_RE.sub(" ", line)
+        for match in _FILE_MENTION_RE.finditer(cleaned):
+            candidate = match.group(1).lstrip("./")
+            if not _is_path_opened(candidate, opened_paths) and candidate not in unopened:
+                unopened.append(candidate)
+    return unopened
+
+
 def _attach_citation_validator(agent: Agent[RepoDeps, str]) -> None:
-    """Validate that answers citing read files include real GitHub URLs and no secrets."""
+    """Validate that answers cite read files, never leak secrets, and don't cite unread files."""
 
     @agent.output_validator
     def _validate_grounded_citations(ctx: RunContext[RepoDeps], output: str) -> str:
         _check_output_guardrail(output)
+
+        opened_paths = _collect_opened_paths(ctx.deps)
+        unopened = _find_unopened_file_mentions(output, opened_paths)
+        if unopened:
+            if ctx.deps.allow_output_retry and ctx.retry < 2:
+                log_trace(
+                    "pydantic_ai",
+                    "output_validator_retry",
+                    reason="unopened_file_mentioned",
+                    attempt=ctx.retry + 1,
+                    unopened=unopened[:3],
+                )
+                raise ModelRetry(
+                    "You mentioned file(s) you have not opened yet: "
+                    f"{', '.join(unopened[:3])}. "
+                    "Call `read_repo_file` on each of those files to verify their actual contents "
+                    "and cite their GitHub URLs before answering."
+                )
+            log_trace(
+                "pydantic_ai",
+                "output_validator_exhausted" if ctx.deps.allow_output_retry else "output_validator_stream_pass",
+                reason="unopened_file_mentioned",
+                unopened=unopened[:3],
+            )
+
         citations = ctx.deps.repo.citations
         if not citations:
             return output
@@ -405,12 +484,13 @@ async def ask_pydantic_repo_agent(
     approved_plan: str | None = None,
     history: list[dict[str, str]] | None = None,
     structured_output: bool = True,
+    allow_output_retry: bool = True,
 ) -> AgentRunResult:
     """Run RepoLens using Pydantic AI (single-stage or Plan -> Execute)."""
     effective_message = _format_message_with_history(message, history)
     _check_input_guardrail(effective_message)
 
-    deps = RepoDeps(repo=context)
+    deps = RepoDeps(repo=context, allow_output_retry=allow_output_retry)
     model_settings = ModelSettings(temperature=temperature)
     is_two_stage = architecture in ("plan_execute", "hitl")
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None

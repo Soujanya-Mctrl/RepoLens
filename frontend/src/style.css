@@ -1549,17 +1549,24 @@ a {
   padding-right: 0.25rem;
 }
 
-.axis-switch {
+.phases .axis-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.4rem;
+  grid-template-columns: 1fr;
+  gap: 0.35rem;
   margin-bottom: 1rem;
 }
 
-.axis-switch .verdict-btn {
-  padding: 0.45rem 0.5rem;
-  font-size: 0.8rem;
-  text-align: center;
+.phases .axis-switch button.verdict-btn {
+  display: block;
+  width: 100%;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.82rem;
+  text-align: left;
+  border-left: 2px solid transparent;
+}
+
+.phases .axis-switch button.verdict-btn[data-active="true"] {
+  border-left-color: var(--signal);
 }
 
 /* Eval progress bar */

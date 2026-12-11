@@ -27,7 +27,7 @@ RepoLens implements **both** the **OpenAI Agents SDK** (`engine="openai_agents"`
 | **Structured output (`InvestigationPlan`)** | `output_type=InvestigationPlan` sends `response_format=json_schema` | `ToolOutput(InvestigationPlan)` → `PromptedOutput(InvestigationPlan)` → `str` |
 | **Ollama + tools behavior** | Ollama returns `400 - Cannot use response_format or json_schema with tools`, forcing fallback to `output_type=None` (plain text) | `ToolOutput` / `PromptedOutput` avoids `response_format` and still validates `InvestigationPlan` with `retries=2` |
 | **Turn / request budget** | `max_turns` (`MaxTurnsExceeded`) | `UsageLimits(request_limit=...)` (`UsageLimitExceeded`) |
-| **Guardrails & hooks** | Built-in `@input_guardrail`, `@output_guardrail`, `RunHooks` | Dynamic `@agent.instructions`, `@agent.output_validator` (`ModelRetry`), + `log_trace` |
+| **Guardrails & hooks** | Built-in `@input_guardrail`, `@output_guardrail`, `RunHooks` | Dynamic `@agent.instructions`, `@agent.output_validator` (`ModelRetry` on missing citations or unopened file mentions), + `log_trace` |
 | **Multi-agent patterns** | Native `agent.as_tool()` and `handoffs=[...]` | Composition via `deps` / nested `agent.run()` calls |
 | **Unit testing** | Mock `Runner.run` / `AsyncOpenAI` | Native `TestModel`, `FunctionModel`, `agent.override()` |
 
@@ -73,7 +73,8 @@ RepoLens implements **both** the **OpenAI Agents SDK** (`engine="openai_agents"`
 ## 5. How to Compare Them Live in RepoLens
 
 1. **Side-by-Side Comparison Board (`/compare`):**
-   - Select **OpenAI vs Pydantic AI**, pick a provider (`ollama` or `groq`) and architecture (`single_agent` or `plan_execute`), and run the same prompt on both engines side by side.
+   - Select **OpenAI vs Pydantic AI**, **output_type (true vs false)**, or **ModelRetry (true vs false)**, pick a provider (`ollama` or `groq`) and architecture (`single_agent` or `plan_execute`), and run the same prompt side by side.
+   - Note: `ModelRetry` in `@agent.output_validator` (`_validate_grounded_citations`) checks both that read files have GitHub citation URLs and that any file paths mentioned in the answer (outside negative-existence statements) were actually opened via `read_repo_file` / `search_repo_file`—catching pretraining-memory hallucinations even when other files were cited.
 2. **Full 20-Question Benchmark (`/eval` → `Before vs. After`):**
    - Run `click_20q.json` once with `engine=openai_agents` and once with `engine=pydantic_ai`, then compare **Factual Score**, **Citation Score**, and **Avg / P95 Latency**.
 3. **Architecture Diagram (`/architecture`):**

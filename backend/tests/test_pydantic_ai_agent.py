@@ -219,3 +219,88 @@ async def test_pydantic_dynamic_instructions_and_output_validator_retry() -> Non
     assert attempts == 2
     assert any(f"Pinned target: pallets/click @ {ctx.commit_sha}" in s for s in seen_instructions)
     assert citation_url in result.answer
+
+
+@pytest.mark.anyio
+async def test_pydantic_output_validator_retries_on_unopened_file_mention() -> None:
+    ctx = _make_context()
+    dec_url = f"https://github.com/pallets/click/blob/{ctx.commit_sha}/src/click/decorators.py"
+    pyproject_url = f"https://github.com/pallets/click/blob/{ctx.commit_sha}/pyproject.toml"
+    ctx.citations.append(dec_url)
+    attempts = 0
+    retry_prompts: list[str] = []
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        for msg in messages:
+            for part in getattr(msg, "parts", []):
+                content = getattr(part, "content", None)
+                if isinstance(content, str) and "not opened yet" in content:
+                    retry_prompts.append(content)
+        if attempts == 1:
+            return ModelResponse(
+                parts=[
+                    TextPart(
+                        content=(
+                            f"`@click.command` is in `src/click/decorators.py` ({dec_url}), "
+                            "and `pyproject.toml` specifies `requires-python = '>=3.7'`."
+                        )
+                    )
+                ]
+            )
+        ctx.citations.append(pyproject_url)
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    content=(
+                        f"`@click.command` is in `src/click/decorators.py` ({dec_url}), "
+                        f"and `pyproject.toml` specifies `requires-python = '>=3.11'` ({pyproject_url})."
+                    )
+                )
+            ]
+        )
+
+    agents = build_pydantic_repo_agents(FunctionModel(model_fn))
+    with agents["single"].override(model=FunctionModel(model_fn)):
+        result = await ask_pydantic_repo_agent(
+            agents,
+            "Where is @click.command and what Python version is in pyproject.toml?",
+            ctx,
+            architecture="single_agent",
+        )
+    await ctx.github_client.aclose()
+
+    assert attempts == 2
+    assert any("pyproject.toml" in prompt for prompt in retry_prompts)
+    assert "3.11" in result.answer
+
+
+@pytest.mark.anyio
+async def test_pydantic_output_validator_allows_negative_existence_statement() -> None:
+    ctx = _make_context()
+    attempts = 0
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    content="This repository does not contain a Dockerfile or deployment.yaml."
+                )
+            ]
+        )
+
+    agents = build_pydantic_repo_agents(FunctionModel(model_fn))
+    with agents["single"].override(model=FunctionModel(model_fn)):
+        result = await ask_pydantic_repo_agent(
+            agents,
+            "Does this repository contain a Dockerfile or Kubernetes deployment YAML?",
+            ctx,
+            architecture="single_agent",
+        )
+    await ctx.github_client.aclose()
+
+    assert attempts == 1
+    assert "does not contain" in result.answer
