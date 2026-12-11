@@ -16,6 +16,7 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic_ai import (
     Agent,
     ModelHTTPError,
+    ModelRetry,
     ModelSettings,
     PromptedOutput,
     RunContext,
@@ -55,6 +56,7 @@ class RepoDeps:
     repo: RepoContext
     tool_calls: list[ToolCallTrace] = field(default_factory=list)
     on_tool_call: Any = None
+    allow_output_retry: bool = True
 
 
 def build_pydantic_model(client: AsyncOpenAI, model_name: str) -> OpenAIChatModel:
@@ -184,6 +186,51 @@ def _attach_repo_tools(
             return out
 
 
+def _attach_dynamic_repo_instructions(agent: Agent[RepoDeps, Any]) -> None:
+    """Inject pinned repository metadata dynamically from RunContext[RepoDeps]."""
+
+    @agent.instructions
+    def _repo_context_instructions(ctx: RunContext[RepoDeps]) -> str:
+        rc = ctx.deps.repo
+        return (
+            f"Pinned target: {rc.owner}/{rc.repo} @ {rc.commit_sha} "
+            f"(max_file_lines={rc.max_file_lines}). "
+            f"When citing files you read, use exact URLs starting with "
+            f"https://github.com/{rc.owner}/{rc.repo}/blob/{rc.commit_sha}/"
+        )
+
+
+def _attach_citation_validator(agent: Agent[RepoDeps, str]) -> None:
+    """Validate that answers citing read files include real GitHub URLs and no secrets."""
+
+    @agent.output_validator
+    def _validate_grounded_citations(ctx: RunContext[RepoDeps], output: str) -> str:
+        _check_output_guardrail(output)
+        citations = ctx.deps.repo.citations
+        if not citations:
+            return output
+        if "https://github.com/" not in output:
+            if ctx.deps.allow_output_retry and ctx.retry < 2:
+                log_trace(
+                    "pydantic_ai",
+                    "output_validator_retry",
+                    reason="missing_citation",
+                    attempt=ctx.retry + 1,
+                    available=len(citations),
+                )
+                raise ModelRetry(
+                    "You read repository files but omitted source citations. "
+                    f"Include at least one exact GitHub URL from: {', '.join(citations[:3])}"
+                )
+            log_trace(
+                "pydantic_ai",
+                "output_validator_exhausted" if ctx.deps.allow_output_retry else "output_validator_stream_pass",
+                reason="missing_citation",
+                available=len(citations),
+            )
+        return output
+
+
 def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
     """Build single-agent and two-stage (Planner -> Executor) Pydantic AI agents."""
     single: Agent[RepoDeps, str] = Agent(
@@ -194,6 +241,8 @@ def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
         retries=2,
     )
     _attach_repo_tools(single, include_list=True, include_search=True, include_read=True)
+    _attach_dynamic_repo_instructions(single)
+    _attach_citation_validator(single)
 
     planner_tool: Agent[RepoDeps, InvestigationPlan] = Agent(
         model,
@@ -204,6 +253,7 @@ def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
         retries=2,
     )
     _attach_repo_tools(planner_tool, include_list=True, include_search=False, include_read=False)
+    _attach_dynamic_repo_instructions(planner_tool)
 
     planner_prompted: Agent[RepoDeps, InvestigationPlan] = Agent(
         model,
@@ -214,6 +264,7 @@ def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
         retries=2,
     )
     _attach_repo_tools(planner_prompted, include_list=True, include_search=False, include_read=False)
+    _attach_dynamic_repo_instructions(planner_prompted)
 
     planner_plain: Agent[RepoDeps, str] = Agent(
         model,
@@ -224,6 +275,7 @@ def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
         retries=2,
     )
     _attach_repo_tools(planner_plain, include_list=True, include_search=False, include_read=False)
+    _attach_dynamic_repo_instructions(planner_plain)
 
     executor: Agent[RepoDeps, str] = Agent(
         model,
@@ -233,6 +285,8 @@ def build_pydantic_repo_agents(model: Any) -> dict[str, Agent[RepoDeps, Any]]:
         retries=2,
     )
     _attach_repo_tools(executor, include_list=False, include_search=True, include_read=True)
+    _attach_dynamic_repo_instructions(executor)
+    _attach_citation_validator(executor)
 
     return {
         "single": single,
@@ -463,7 +517,7 @@ async def stream_pydantic_agent_events(
 
     stream_start = time.perf_counter()
     ttft_ms: int | None = None
-    deps = RepoDeps(repo=context)
+    deps = RepoDeps(repo=context, allow_output_retry=False)
     model_settings = ModelSettings(temperature=temperature)
     is_two_stage = architecture in ("plan_execute", "hitl")
     plan_output: str | None = approved_plan.strip() if approved_plan and approved_plan.strip() else None

@@ -123,7 +123,7 @@ A running engineering log of the concepts, failure modes, and architecture decis
    - Added `InvestigationPlan` (`output_type`) on `RepoLens-Planner` and `EvalAnalysisReport` on `/api/eval/runs/{id}/analyze`, with graceful fallback to `output_type=None` when local Ollama rejects `json_schema` alongside tools.
    - Files: [`backend/app/agents/repo_agent.py`](../backend/app/agents/repo_agent.py), [`backend/tests/test_structured_outputs.py`](../backend/tests/test_structured_outputs.py)
 2. **Pydantic AI Engine (`engine="pydantic_ai"`) & Side-by-Side Benchmarking**:
-   - Implemented `RepoDeps` (`deps_type`), `RunContext[RepoDeps]` tools, `ToolOutput(InvestigationPlan)` / `PromptedOutput` validation-retry fallback, and SSE streaming in `pydantic_repo_agent.py`.
+   - Implemented `RepoDeps` (`deps_type`), `RunContext[RepoDeps]` tools, dynamic `@agent.instructions`, `@agent.output_validator` (`ModelRetry` for missing citations), `ToolOutput(InvestigationPlan)` / `PromptedOutput` validation-retry fallback, and SSE streaming in `pydantic_repo_agent.py`.
    - Added `engine` (`openai_agents` vs `pydantic_ai`) selector in Workbench (`/`), `/eval`, SQLite `benchmark_runs`, and a side-by-side comparison diagram in `/architecture`.
    - Files: [`backend/app/agents/pydantic_repo_agent.py`](../backend/app/agents/pydantic_repo_agent.py), [`backend/tests/test_pydantic_ai_agent.py`](../backend/tests/test_pydantic_ai_agent.py), [`frontend/src/features/architecture/ArchitecturePage.tsx`](../frontend/src/features/architecture/ArchitecturePage.tsx)
 

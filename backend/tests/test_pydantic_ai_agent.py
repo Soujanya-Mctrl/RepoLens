@@ -183,3 +183,39 @@ def test_benchmark_persists_pydantic_ai_engine(tmp_path: Path) -> None:
     loaded = get_benchmark_run(db_path, saved.summary.id)
     assert loaded is not None
     assert loaded.summary.engine == "pydantic_ai"
+
+
+@pytest.mark.anyio
+async def test_pydantic_dynamic_instructions_and_output_validator_retry() -> None:
+    ctx = _make_context()
+    citation_url = f"https://github.com/pallets/click/blob/{ctx.commit_sha}/pyproject.toml"
+    ctx.citations.append(citation_url)
+    seen_instructions: list[str] = []
+    attempts = 0
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        for msg in messages:
+            instr = getattr(msg, "instructions", None)
+            if instr:
+                seen_instructions.append(str(instr))
+        if attempts == 1:
+            return ModelResponse(parts=[TextPart(content="Build backend is flit_core.")])
+        return ModelResponse(
+            parts=[TextPart(content=f"Build backend is flit_core. Source: {citation_url}")]
+        )
+
+    agents = build_pydantic_repo_agents(FunctionModel(model_fn))
+    with agents["single"].override(model=FunctionModel(model_fn)):
+        result = await ask_pydantic_repo_agent(
+            agents,
+            "What build backend does pyproject.toml use?",
+            ctx,
+            architecture="single_agent",
+        )
+    await ctx.github_client.aclose()
+
+    assert attempts == 2
+    assert any(f"Pinned target: pallets/click @ {ctx.commit_sha}" in s for s in seen_instructions)
+    assert citation_url in result.answer

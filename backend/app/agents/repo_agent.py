@@ -220,6 +220,11 @@ async def _list_repo_files_impl(
         return f"[Tool error] Could not list repository files: {error}"
 
     prefix = path_prefix.strip().lstrip("/")
+    repo_prefix = f"{rc.owner}/{rc.repo}".lower()
+    if prefix.lower() == repo_prefix or prefix.lower() == f"{repo_prefix}/":
+        prefix = ""
+    elif prefix.lower().startswith(f"{repo_prefix}/"):
+        prefix = prefix[len(repo_prefix) + 1 :]
     entries = [
         entry
         for entry in tree.entries
@@ -240,14 +245,17 @@ async def _list_repo_files_impl(
         ][:capped]
         if fuzzy:
             fuzzy_lines = [f"{entry.type}: {entry.path}" for entry in fuzzy]
-            return (
-                f"{header}\n(no entries start with '{prefix}', "
-                f"but found {len(fuzzy)} path(s) containing '{prefix}':)\n"
-                + "\n".join(fuzzy_lines)
+            fuzzy_header = (
+                f"Repository: {rc.owner}/{rc.repo} @ {rc.commit_sha}\n"
+                f"Found {len(fuzzy)} path(s) containing '{prefix}':"
             )
+            return fuzzy_header + "\n" + "\n".join(fuzzy_lines)
+        root_shown = tree.entries[:capped]
+        root_lines = [f"{entry.type}: {entry.path}" for entry in root_shown]
         return (
-            f"{header}\n(no matching entries for '{prefix}'. "
-            "Call list_repo_files with path_prefix='' to list the repository root.)"
+            f"Repository: {rc.owner}/{rc.repo} @ {rc.commit_sha}\n"
+            f"(no entries matched '{prefix}', showing {len(root_shown)} of {len(tree.entries)} root tree entries instead:)\n"
+            + "\n".join(root_lines)
         )
     if not lines:
         return f"{header}\n(no matching entries)"

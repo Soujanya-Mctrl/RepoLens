@@ -27,7 +27,7 @@ RepoLens implements **both** the **OpenAI Agents SDK** (`engine="openai_agents"`
 | **Structured output (`InvestigationPlan`)** | `output_type=InvestigationPlan` sends `response_format=json_schema` | `ToolOutput(InvestigationPlan)` → `PromptedOutput(InvestigationPlan)` → `str` |
 | **Ollama + tools behavior** | Ollama returns `400 - Cannot use response_format or json_schema with tools`, forcing fallback to `output_type=None` (plain text) | `ToolOutput` / `PromptedOutput` avoids `response_format` and still validates `InvestigationPlan` with `retries=2` |
 | **Turn / request budget** | `max_turns` (`MaxTurnsExceeded`) | `UsageLimits(request_limit=...)` (`UsageLimitExceeded`) |
-| **Guardrails & hooks** | Built-in `@input_guardrail`, `@output_guardrail`, `RunHooks` | Explicit pre/post checks (`_check_input_guardrail`, `_check_output_guardrail`) + `log_trace` |
+| **Guardrails & hooks** | Built-in `@input_guardrail`, `@output_guardrail`, `RunHooks` | Dynamic `@agent.instructions`, `@agent.output_validator` (`ModelRetry`), + `log_trace` |
 | **Multi-agent patterns** | Native `agent.as_tool()` and `handoffs=[...]` | Composition via `deps` / nested `agent.run()` calls |
 | **Unit testing** | Mock `Runner.run` / `AsyncOpenAI` | Native `TestModel`, `FunctionModel`, `agent.override()` |
 
